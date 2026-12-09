@@ -1058,7 +1058,7 @@ export default {
         autoBPSUnsupportedSkipped: 'Codex PAT and Agent Identity accounts do not support BPS, so no auto-BPS rule was added for them.',
         copilotSDKDesc: 'Preserve native Codex tools and cancel SDK turns on disconnect. Use a dedicated group with one sidecar account; Base URL and API Key belong to the sidecar.',
         dotBridge: 'Use Dot Cloud bridge',
-        dotBridgeDesc: 'Route this ChatGPT OAuth account through the Dot Cloud ThreadService bridge. The deployment must configure the private sidecar URL and shared token.',
+        dotBridgeDesc: 'Route this OpenAI OAuth account through the Dot Cloud bridge. Start the bridge at deployment, then save and use Test Account Connection to verify access.',
         oauthPassthroughDesc:
           'When enabled, this OpenAI account uses automatic passthrough: the gateway forwards request/response as-is and only swaps auth, while keeping billing/concurrency/audit and necessary safety filtering.',
         passthroughModelFilter: 'Filter passthrough accounts by model',
