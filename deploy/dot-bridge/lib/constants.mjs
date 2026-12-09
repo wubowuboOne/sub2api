@@ -19,7 +19,6 @@ export const OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 export const OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
 export const DEFAULT_LOCAL_HOST = "127.0.0.1"
-export const DEFAULT_LOCAL_PORT = 14326
 
 export const CODEX_ORIGINATOR = "Codex Desktop"
 export const CODEX_PRODUCT_SKU = "codex"

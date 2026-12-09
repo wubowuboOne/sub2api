@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 
@@ -20,20 +19,8 @@ type openAIDotBridgeRequestKey struct{}
 
 type openAIDotBridgeSessionKey struct{}
 
-var openAIDotBridgeTransport = func() *http.Transport {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	// The sidecar is a private Compose service. Its own request carries the
-	// selected account proxy for Dot's Cloud egress; never proxy this hop.
-	transport.Proxy = nil
-	transport.ForceAttemptHTTP2 = true
-	return transport
-}()
-
-var openAIDotBridgeClient = &http.Client{
-	Transport: openAIDotBridgeTransport,
-	CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	},
+type openAIDotBridgeSender interface {
+	Do(*http.Request) (*http.Response, error)
 }
 
 func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
@@ -43,22 +30,11 @@ func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
 	body []byte,
 	token string,
 ) (*http.Request, error) {
-	if s == nil || s.cfg == nil {
-		return nil, errors.New("Dot Cloud bridge is not configured")
-	}
-	baseURL := strings.TrimSpace(s.cfg.Gateway.OpenAIDotBridgeURL)
-	if baseURL == "" {
-		return nil, errors.New("Dot Cloud bridge requires a private URL")
-	}
-	parsedBase, err := url.Parse(baseURL)
-	if err != nil || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" ||
-		(parsedBase.Scheme != "http" && parsedBase.Scheme != "https") {
-		return nil, errors.New("Dot Cloud bridge URL must be an HTTP(S) base URL without credentials, query, or fragment")
-	}
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("OpenAI OAuth access token is unavailable for Dot Cloud bridge")
 	}
-	target := strings.TrimRight(baseURL, "/") + openAIDotBridgePath
+	// The HTTP request is carried only over the worker's Unix socket.
+	target := "http://dot.invalid" + openAIDotBridgePath
 	req, err := http.NewRequestWithContext(context.WithValue(ctx, openAIDotBridgeRequestKey{}, struct{}{}), http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build Dot Cloud bridge request: %w", err)
@@ -136,7 +112,11 @@ func (s *OpenAIGatewayService) doOpenAIDotBridge(req *http.Request, account *Acc
 		return nil, err
 	}
 	observeAttempt := s.observePriorityAttempt(req, account)
-	resp, resultErr = openAIDotBridgeClient.Do(req)
+	sender := s.dotBridgeSender
+	if sender == nil {
+		sender = &s.dotBridgeWorker
+	}
+	resp, resultErr = sender.Do(req)
 	observeAttempt(resp, resultErr)
 	if resultErr == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		_ = resp.Body.Close()

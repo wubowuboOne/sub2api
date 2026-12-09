@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -29,10 +30,18 @@ func dotTestAccount(enabled bool) *Account {
 	}
 }
 
-func dotTestService(url string) *OpenAIGatewayService {
+func dotTestService(server *httptest.Server) *OpenAIGatewayService {
+	client := server.Client()
+	client.Transport = &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		},
+	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &OpenAIGatewayService{
-		cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAIDotBridgeURL: url}},
-		httpUpstream: &httpUpstreamStub{resp: openAICompatSSECompletedResponse("resp_native", "gpt-6.1-sol")},
+		cfg:             &config.Config{},
+		dotBridgeSender: client,
+		httpUpstream:    &httpUpstreamStub{resp: openAICompatSSECompletedResponse("resp_native", "gpt-6.1-sol")},
 	}
 }
 
@@ -59,7 +68,7 @@ func TestOpenAIDotBridgeMessages(t *testing.T) {
 		_, _ = io.Copy(w, resp.Body)
 	}))
 	defer dot.Close()
-	svc := dotTestService(dot.URL)
+	svc := dotTestService(dot)
 	history, _ := continuationHTTPLongHistory(t, "second request")
 	var conversation struct{ Messages json.RawMessage }
 	require.NoError(t, json.Unmarshal(history, &conversation))
@@ -131,7 +140,7 @@ func TestOpenAIDotBridgeMessagesFailureAndCancel(t *testing.T) {
 				}
 			}))
 			defer dot.Close()
-			svc := dotTestService(dot.URL)
+			svc := dotTestService(dot)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			if mode == "cancel" {

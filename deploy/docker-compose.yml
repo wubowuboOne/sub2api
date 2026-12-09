@@ -172,7 +172,6 @@ services:
       # Fallbacks mirror Sub2API backend defaults so omitted values preserve behavior.
       - GATEWAY_FORCE_CODEX_CLI=${GATEWAY_FORCE_CODEX_CLI:-false}
       - GATEWAY_OPENAI_COMPACT_MODEL=${GATEWAY_OPENAI_COMPACT_MODEL:-gpt-5.5}
-      - GATEWAY_OPENAI_DOT_BRIDGE_URL=http://dot-bridge:14326
       - GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING=${GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING:-false}
       - GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=${GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE:-false}
       - SUB2API_IMAGES_MAIN_MODEL=${SUB2API_IMAGES_MAIN_MODEL:-gpt-5.6-luna}
@@ -226,7 +225,6 @@ services:
         condition: service_healthy
     networks:
       - sub2api-network
-      - dot-bridge-network
     healthcheck:
       test:
         [
@@ -245,29 +243,6 @@ services:
       # The application also retries transient database startup errors. This
       # grace period keeps Compose from declaring it unhealthy during bootstrap.
       start_period: 120s
-
-  # ===========================================================================
-  # Optional ChatGPT Dot Cloud bridge. Enable with --profile dot-bridge.
-  # The service is reachable only on the internal Compose network.
-  dot-bridge:
-    profiles: ["dot-bridge"]
-    build:
-      context: ./dot-bridge
-      dockerfile: Dockerfile
-    container_name: sub2api-dot-bridge
-    restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    cap_drop:
-      - ALL
-    tmpfs:
-      - /tmp
-    environment:
-      - HOST=0.0.0.0
-      - PORT=14326
-    networks:
-      - dot-bridge-network
 
   # PostgreSQL Database
   # ===========================================================================
@@ -368,6 +343,4 @@ volumes:
 # =============================================================================
 networks:
   sub2api-network:
-    driver: bridge
-  dot-bridge-network:
     driver: bridge

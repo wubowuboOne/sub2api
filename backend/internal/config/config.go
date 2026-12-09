@@ -1367,8 +1367,6 @@ type GatewayConfig struct {
 	// OpenAIPassthroughAllowTimeoutHeaders: OpenAI 透传模式是否放行客户端超时头
 	// 关闭（默认）可避免 x-stainless-timeout 等头导致上游提前断流。
 	OpenAIPassthroughAllowTimeoutHeaders bool `mapstructure:"openai_passthrough_allow_timeout_headers"`
-	// OpenAIDotBridgeURL is the private HTTP base URL of the Dot Cloud sidecar.
-	OpenAIDotBridgeURL string `mapstructure:"openai_dot_bridge_url"`
 	// OpenAICompactModel: /responses/compact 上游使用的模型。
 	// compact 端点支持模型滞后于普通 /responses 时，可用该配置降级规避上游错误。
 	OpenAICompactModel string `mapstructure:"openai_compact_model"`
@@ -2473,7 +2471,6 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 }
 
 func setDefaults() {
-	viper.SetDefault("gateway.openai_dot_bridge_url", "")
 	viper.SetDefault("gateway.disable_encrypted_agent_owner_binding", false)
 	viper.SetDefault("gateway.openai_legacy_compatibility_mode", false)
 	viper.SetDefault("gateway.upstream_routing.enabled", false)

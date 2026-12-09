@@ -578,6 +578,8 @@ type OpenAIGatewayService struct {
 	billingCacheService    *BillingCacheService
 	userGroupRateResolver  *userGroupRateResolver
 	httpUpstream           HTTPUpstream
+	dotBridgeSender        openAIDotBridgeSender
+	dotBridgeWorker        openAIDotWorker
 	pluginManager          *PluginManager
 	safetyPromptStore      *SafetyPromptStore
 	deferredService        *DeferredService

@@ -69,6 +69,7 @@ dockers:
       - THIRD_PARTY_NOTICES.md
       - LICENSES/BEpusdt-GPL-3.0.txt
       - deploy/docker-entrypoint.sh
+      - deploy/dot-bridge
       - backend/resources
     build_flag_templates:
       - "--platform=linux/amd64"
@@ -87,6 +88,7 @@ dockers:
       - THIRD_PARTY_NOTICES.md
       - LICENSES/BEpusdt-GPL-3.0.txt
       - deploy/docker-entrypoint.sh
+      - deploy/dot-bridge
       - backend/resources
     build_flag_templates:
       - "--platform=linux/arm64"
@@ -105,6 +107,7 @@ dockers:
       - THIRD_PARTY_NOTICES.md
       - LICENSES/BEpusdt-GPL-3.0.txt
       - deploy/docker-entrypoint.sh
+      - deploy/dot-bridge
       - backend/resources
     build_flag_templates:
       - "--platform=linux/amd64"
@@ -123,6 +126,7 @@ dockers:
       - THIRD_PARTY_NOTICES.md
       - LICENSES/BEpusdt-GPL-3.0.txt
       - deploy/docker-entrypoint.sh
+      - deploy/dot-bridge
       - backend/resources
     build_flag_templates:
       - "--platform=linux/arm64"

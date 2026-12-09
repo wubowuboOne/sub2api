@@ -8,7 +8,7 @@
 
 ARG NODE_IMAGE=node:24-alpine
 ARG GOLANG_IMAGE=golang:1.27.4-alpine
-ARG ALPINE_IMAGE=alpine:3.20
+ARG ALPINE_IMAGE=alpine:3.21
 ARG GOPROXY=https://goproxy.cn,direct
 ARG GOSUMDB=sum.golang.google.cn
 
@@ -82,6 +82,11 @@ RUN VERSION_VALUE="${VERSION}" && \
 # -----------------------------------------------------------------------------
 # Stage 3: Final Runtime Image
 # -----------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS dot-deps
+WORKDIR /app/dot-bridge
+COPY deploy/dot-bridge/package.json deploy/dot-bridge/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM ${ALPINE_IMAGE}
 
 # Labels
@@ -91,6 +96,7 @@ LABEL org.opencontainers.image.source="https://github.com/Wei-Shaw/sub2api"
 
 # Install runtime dependencies
 RUN apk add --no-cache \
+    "nodejs>=22" \
     ca-certificates \
     tzdata \
     curl \
@@ -107,6 +113,10 @@ WORKDIR /app
 # Copy binary and runtime fallback resources from builder
 COPY --from=backend-builder /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
+
+COPY --from=dot-deps /app/dot-bridge/node_modules /app/dot-bridge/node_modules
+COPY deploy/dot-bridge/LICENSE deploy/dot-bridge/server.mjs /app/dot-bridge/
+COPY deploy/dot-bridge/lib /app/dot-bridge/lib
 
 COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
 COPY LICENSES/BEpusdt-GPL-3.0.txt /app/LICENSES/BEpusdt-GPL-3.0.txt

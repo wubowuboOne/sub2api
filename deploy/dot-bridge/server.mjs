@@ -9,8 +9,6 @@ import { MAX_MODEL_CONTEXT_WINDOW, normalizeEffort, normalizeServiceTier } from 
 import { AeonChildSessionManager } from "./lib/aeon-client.mjs"
 import { classifyProtocolError, executeProtocolRequest, parseResponsesRequest } from "./lib/translator.mjs"
 
-const host = process.env.HOST || "0.0.0.0"
-const port = Number(process.env.PORT || 14326)
 const maxBodyBytes = 32 * 1024 * 1024
 const sessionManager = new AeonChildSessionManager()
 
@@ -78,7 +76,7 @@ async function pipeResponse(webResponse, res) {
 }
 
 const server = createServer(async (req, res) => {
-  const pathname = new URL(req.url || "/", "http://dot-bridge.local").pathname
+  const pathname = new URL(req.url || "/", "http://dot.invalid").pathname
   if (req.method === "GET" && pathname === "/healthz") {
     return sendJSON(res, 200, { ok: true })
   }
@@ -164,6 +162,8 @@ const server = createServer(async (req, res) => {
   }
 })
 
-server.listen(port, host, () => {
-  console.log(`[sub2api-dot-bridge] listening on ${host}:${port}`)
-})
+// Sub2API owns the private Unix socket and passes its listener as descriptor 3.
+// Its lifetime pipe reaches EOF if the gateway stops or is killed.
+process.stdin.once("end", () => process.exit(0))
+process.stdin.resume()
+server.listen({ fd: 3 })

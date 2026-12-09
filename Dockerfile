@@ -106,6 +106,11 @@ FROM ${POSTGRES_IMAGE} AS pg-client
 # -----------------------------------------------------------------------------
 # Stage 4: Final Runtime Image
 # -----------------------------------------------------------------------------
+FROM --platform=${BUILDPLATFORM} ${NODE_IMAGE} AS dot-deps
+WORKDIR /app/dot-bridge
+COPY deploy/dot-bridge/package.json deploy/dot-bridge/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM ${ALPINE_IMAGE}
 
 # Labels
@@ -115,6 +120,7 @@ LABEL org.opencontainers.image.source="https://github.com/Wei-Shaw/sub2api"
 
 # Install runtime dependencies
 RUN apk add --no-cache \
+    "nodejs>=22" \
     ca-certificates \
     tzdata \
     su-exec \
@@ -142,6 +148,10 @@ WORKDIR /app
 # Copy binary/resources with ownership to avoid extra full-layer chown copy
 COPY --from=backend-builder --chown=sub2api:sub2api /app/sub2api /app/sub2api
 COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources
+
+COPY --from=dot-deps /app/dot-bridge/node_modules /app/dot-bridge/node_modules
+COPY deploy/dot-bridge/LICENSE deploy/dot-bridge/server.mjs /app/dot-bridge/
+COPY deploy/dot-bridge/lib /app/dot-bridge/lib
 
 COPY THIRD_PARTY_NOTICES.md /app/THIRD_PARTY_NOTICES.md
 COPY LICENSES/BEpusdt-GPL-3.0.txt /app/LICENSES/BEpusdt-GPL-3.0.txt

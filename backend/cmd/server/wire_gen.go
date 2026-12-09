@@ -848,6 +848,12 @@ func provideCleanup(
 				}
 				return nil
 			}},
+			{"OpenAIDotWorker", func() error {
+				if openAIGateway == nil {
+					return nil
+				}
+				return openAIGateway.CloseOpenAIDotWorker()
+			}},
 			{"OpenAICodexTicketHarvester", func() error {
 				if openAIGateway != nil {
 					openAIGateway.StopOpenAICodexTicketHarvester()

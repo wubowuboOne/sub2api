@@ -1182,7 +1182,7 @@ export default {
         autoBPSUnsupportedSkipped: 'Codex PAT 和 Agent Identity 账号不支持 BPS，没有为它们添加自动开启 BPS 规则。',
         copilotSDKDesc: '保留 Codex 原生工具结构，断连时取消 SDK 回合。请使用仅含一个 sidecar 账号的独立分组；Base URL 和 API Key 填适配服务地址及密钥。',
         dotBridge: '使用 Dot Cloud 反代',
-        dotBridgeDesc: '将此 OpenAI OAuth 账号的对话请求转发到 Dot Cloud。部署时启动桥接服务，保存后用「测试账号连接」验证。',
+        dotBridgeDesc: '使用 Sub2API 内置桥接将此 OpenAI OAuth 账号的对话请求转发到 Dot Cloud。保存后可用「测试账号连接」验证。',
         oauthPassthroughDesc:
           '开启后，该 OpenAI 账号将自动透传请求与响应，仅替换认证并保留计费/并发/审计及必要安全过滤；如遇兼容性问题可随时关闭回滚。',
         passthroughModelFilter: '透传时按账号模型筛选',
