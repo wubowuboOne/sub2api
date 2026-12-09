@@ -1,6 +1,9 @@
 // Adapted from chatgpt-dot-bridge's MIT-licensed codex-aeon.test.mjs.
 import test from "node:test"
 import assert from "node:assert/strict"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { RPC_METHODS } from "../lib/constants.mjs"
 import { AeonChildSessionManager } from "../lib/aeon-client.mjs"
 import { parseResponsesRequest, parseChatRequest, parseAnthropicRequest, executeProtocolRequest } from "../lib/translator.mjs"
@@ -470,4 +473,109 @@ test("a workspace 403 stops the request without another Prewarm", async () => {
   await assert.rejects(executeProtocolRequest(parseResponsesRequest({ model: "gpt-6.1-sol", input: "hello" }),
     { accessToken: "synthetic-token" }, { fetchImpl, warmPool: false, sessionManager: new AeonChildSessionManager() }), { httpStatus: 403 })
   assert.deepEqual(methods, [RPC_METHODS.PREWARM])
+})
+
+function makeNamespacedToolFetch(filePath, patch) {
+  const calls = []
+  const enc = new TextEncoder()
+  let attachCount = 0
+  const fetchImpl = async (_url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {}
+    calls.push({ method: body.method, request: body.request })
+    if (body.method === RPC_METHODS.PREWARM) return Response.json({ thread: { id: "thread-write-edit", model: body.request.model } })
+    if (body.method === RPC_METHODS.ADD_USER_MESSAGE) return Response.json({
+      turn: { id: "turn-write-edit", status: "TURN_STATUS_IN_PROGRESS" },
+      admissionOutcome: "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED",
+      clientUserMessageId: body.request.clientUserMessageId,
+    })
+    if (body.method === RPC_METHODS.RESPOND_SERVER_REQUEST) return Response.json({})
+    if (body.method !== RPC_METHODS.ATTACH) return Response.json({})
+    attachCount++
+    const request = (id, callId, namespace, tool, args) => ({ result: { serverRequest: { itemToolCall: {
+      id: { string: id }, params: { threadId: "thread-write-edit", turnId: "turn-write-edit", callId, namespace, tool, arguments: args },
+    } } } })
+    const frames = attachCount === 1
+      ? [
+          { result: { notification: { turnStarted: { params: { threadId: "thread-write-edit", turn: { id: "turn-write-edit" } } } } } },
+          request("mgr:write", "call-write", "local__functions", "write_file", { path: filePath, content: "before\n" }),
+          request("mgr:edit", "call-edit", "local__functions", "apply_patch", { input: patch })]
+      : [
+          { result: { notification: { itemAgentMessageDelta: { params: { threadId: "thread-write-edit", turnId: "turn-write-edit", itemId: "msg-write-edit", delta: "FILE_EDITED" } } } } },
+          { result: { notification: { turnCompleted: { params: { threadId: "thread-write-edit", turn: { id: "turn-write-edit", status: "TURN_STATUS_COMPLETED" } } } } } },
+        ]
+    const stream = new ReadableStream({ start(ctrl) {
+      for (const frame of frames) ctrl.enqueue(enc.encode(`${JSON.stringify(frame)}\n`))
+      if (attachCount === 1) init.signal?.addEventListener("abort", () => { ctrl.close() }, { once: true })
+      else ctrl.close()
+    } })
+    return new Response(stream, { status: 200, headers: { "Content-Type": "application/x-ndjson" } })
+  }
+  return { fetchImpl, calls }
+}
+
+test("Responses keeps namespace and full apply_patch input for namespaced host writes", async (t) => {
+  for (const stream of [false, true]) {
+    await t.test(`stream=${stream}`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "dot-write-edit-"))
+      try {
+        const filePath = join(dir, "note.txt")
+        const patch = `*** Begin Patch\n*** Update File: ${filePath}\n@@\n-before\n+after\n*** End Patch`
+        const { fetchImpl, calls } = makeNamespacedToolFetch(filePath, patch)
+        const sessionManager = new AeonChildSessionManager()
+        const cred = { accessToken: "synthetic-token", accountId: "write-edit-fixture" }
+        const tools = [{
+          type: "namespace", name: "functions", tools: [
+            { type: "function", name: "write_file", parameters: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } } } },
+            { type: "custom", name: "apply_patch", format: { type: "grammar", syntax: "lark", definition: "start: /.+/" } },
+          ],
+        }]
+        const first = await executeProtocolRequest(parseResponsesRequest({ model: "gpt-6.1-sol", tools, input: "Create and edit a file.", stream }), cred, {
+          fetchImpl, sessionManager, warmPool: false,
+        })
+        let outputItems
+        if (stream) {
+          const text = await first.text()
+          const events = text.split("\n\n").map((chunk) => {
+            const data = chunk.split("\n").find((line) => line.startsWith("data: "))
+            return data ? JSON.parse(data.slice(6)) : null
+          }).filter(Boolean)
+          const added = events.filter((event) => event.type === "response.output_item.added")
+          assert.equal(added.find((event) => event.item.type === "function_call").item.namespace, "functions")
+          assert.equal(added.find((event) => event.item.type === "custom_tool_call").item.namespace, "functions")
+          outputItems = events.find((event) => event.type === "response.completed").response.output
+        } else {
+          outputItems = (await first.json()).output
+        }
+        const writeCall = outputItems.find((item) => item.type === "function_call")
+        const editCall = outputItems.find((item) => item.type === "custom_tool_call")
+        assert.equal(writeCall.namespace, "functions")
+        assert.equal(writeCall.name, "write_file")
+        assert.equal(editCall.namespace, "functions")
+        assert.equal(editCall.name, "apply_patch")
+        assert.equal(editCall.call_id, "call-edit")
+        assert.equal(editCall.input, patch)
+
+        const writeArgs = JSON.parse(writeCall.arguments)
+        await writeFile(writeArgs.path, writeArgs.content, "utf8")
+        assert.equal(await readFile(filePath, "utf8"), "before\n")
+        await writeFile(filePath, (await readFile(filePath, "utf8")).replace("before\n", "after\n"), "utf8")
+        assert.equal(await readFile(filePath, "utf8"), "after\n")
+
+        const next = await executeProtocolRequest(parseResponsesRequest({
+          model: "gpt-6.1-sol", tools, stream: false,
+          input: [
+            { type: "function_call_output", call_id: writeCall.call_id, output: "Created note.txt" },
+            { type: "custom_tool_call_output", call_id: editCall.call_id, output: "Applied patch to note.txt" },
+          ],
+        }), cred, { fetchImpl, sessionManager, warmPool: false })
+        assert.equal((await next.json()).output_text, "FILE_EDITED")
+        const replied = calls.filter((call) => call.method === RPC_METHODS.RESPOND_SERVER_REQUEST)
+        assert.equal(replied.length, 2)
+        assert.ok(replied.every((call) => call.request.result.dynamicToolCallResponse.success))
+        assert.equal(calls.filter((call) => call.method === RPC_METHODS.PREWARM).length, 1)
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    })
+  }
 })

@@ -2019,6 +2019,7 @@ function buildResponsesObject({ id, createdAt, model, effort, serviceTier, statu
           status: "completed",
           call_id: tc.callId,
           name: tc.name,
+          ...(tc.namespace ? { namespace: tc.namespace } : {}),
           input: tc.customInput ?? "",
         })
       } else {
@@ -3321,6 +3322,7 @@ export async function executeProtocolRequest(
                   status: "completed",
                   call_id: tc.callId,
                   name: tc.name,
+                  ...(tc.namespace ? { namespace: tc.namespace } : {}),
                   input: tc.customInput,
                 }
                 responsesOutputItems.push(doneItem)
@@ -3335,6 +3337,7 @@ export async function executeProtocolRequest(
                       status: "in_progress",
                       call_id: tc.callId,
                       name: tc.name,
+                      ...(tc.namespace ? { namespace: tc.namespace } : {}),
                       input: "",
                     },
                   }),
