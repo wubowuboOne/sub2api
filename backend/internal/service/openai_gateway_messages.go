@@ -74,6 +74,8 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		return nil, admissionErr
 	}
 	account = latest
+	dotBridge := account.IsOpenAIDotBridgeEnabled()
+	nativeCodex := account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok && !dotBridge
 	body = normalizeQwenRequestEffort(account, body, defaultMappedModel, "output_config.effort")
 	proxyCtx, releaseProxy, proxyErr := s.beginOpenAIRequestProxy(ctx, c, account)
 	if proxyErr != nil {
@@ -192,8 +194,8 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		compatPromptCacheInjected = promptCacheKey != ""
 	}
 	compatReplayTrimmed := false
-	compatReplayGuardEnabled := shouldAutoInjectPromptCacheKeyForCompat(upstreamModel)
-	compatContinuationEnabled := openAICompatContinuationEnabled(account, upstreamModel)
+	compatReplayGuardEnabled := !dotBridge && shouldAutoInjectPromptCacheKeyForCompat(upstreamModel)
+	compatContinuationEnabled := !dotBridge && openAICompatContinuationEnabled(account, upstreamModel)
 	compatContinuationRecoveryTried := openAICompatContinuationRecoveryTried(ctx)
 	previousResponseID := ""
 	// Recovery is request scoped: another request may already have rebound the
@@ -235,7 +237,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	// 3c. ChatGPT/Codex accounts whose model supports tool_search get Claude
 	// Code's ToolSearch as the native protocol, keeping deferred tools out of
 	// the top-level tools.
-	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok &&
+	if nativeCodex &&
 		string(accountCodexToolCapabilities(account, upstreamModel)["supports_search_tool"]) == "true" {
 		if err := apicompat.ApplyNativeToolSearch(&anthropicReq, responsesReq); err != nil {
 			return nil, fmt.Errorf("apply native tool_search: %w", err)
@@ -297,7 +299,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	// fields are read from here on, so drop the body-sized input.
 	responsesReq.Input = nil
 
-	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+	if nativeCodex {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
 			return nil, fmt.Errorf("unmarshal for codex transform: %w", err)
@@ -446,6 +448,9 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		if err != nil {
 			return nil, err
 		}
+		if latest.IsOpenAIDotBridgeEnabled() != dotBridge {
+			return nil, denyOpenAITurn("account_binding_changed")
+		}
 		account = latest
 	}
 	token, _, err := s.getRequestCredential(ctx, c, account)
@@ -454,13 +459,16 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	}
 
 	// 6. Build upstream request
-	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+	if nativeCodex {
 		// Messages 兼容桥即使 body 未带 todo-guard/prompt_cache_key 标记（如映射到非
 		// gpt-5/codex 模型），也必须让 buildUpstreamRequest 走 bridge 分支，以保留
 		// 既有 body/session/conversation 行为。身份头在 post-build 阶段统一恢复。
 		setOpenAICompatMessagesBridgeContext(c, true)
 	}
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	upstreamCtx, releaseUpstreamCtx := openAIPassthroughContext(ctx, account)
+	if dotBridge {
+		upstreamCtx = context.WithValue(upstreamCtx, openAIDotBridgeSessionKey{}, extractClaudeCodeSessionID(c, body))
+	}
 	var upstreamReq *http.Request
 	if account.Platform == PlatformGrok {
 		upstreamReq, err = buildGrokResponsesRequest(upstreamCtx, c, account, responsesBody, token, grokCacheIdentity, s.cfg, s.settingService)
@@ -469,12 +477,15 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	}
 	releaseUpstreamCtx()
 	if err != nil {
+		if dotBridge {
+			return nil, finishOpenAIDotBridgeError(c, writeAnthropicError, err)
+		}
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 
 	// Override session_id with a deterministic UUID derived from the isolated
 	// session key, ensuring different API keys produce different upstream sessions.
-	if account.Platform != PlatformGrok && promptCacheKey != "" {
+	if !dotBridge && account.Platform != PlatformGrok && promptCacheKey != "" {
 		if session := s.harvestPinnedSessionForModel(ctx, account, upstreamModel); session != "" {
 			upstreamReq.Header.Set("session_id", session)
 			upstreamReq.Header.Del("conversation_id")
@@ -486,7 +497,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 			}
 		}
 	}
-	if account.UsesOpenAICodexProtocol() && account.Platform != PlatformGrok {
+	if nativeCodex {
 		// buildUpstreamRequest 保留 Messages bridge 的 body/session 兼容行为，并会先
 		// 清除身份头。真正发送前恢复完整 Codex 身份，避免 ChatGPT Codex 上游因缺失
 		// originator/OpenAI-Beta 返回 404（issue #3901）。
@@ -498,16 +509,18 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 			zap.Bool("compat_identity_restored", true),
 		)
 	}
-	if account.UsesOpenAICodexProtocol() && promptCacheKey != "" && strings.TrimSpace(c.GetHeader("conversation_id")) == "" {
+	if nativeCodex && promptCacheKey != "" && strings.TrimSpace(c.GetHeader("conversation_id")) == "" {
 		upstreamReq.Header.Del("conversation_id")
 	}
 	if compatTurnState != "" && upstreamReq.Header.Get("x-codex-turn-state") == "" {
 		upstreamReq.Header.Set("x-codex-turn-state", compatTurnState)
 	}
-	if err := s.applyOpenAICodexTicket(ctx, account, upstreamModel, upstreamReq.Header); err != nil {
-		return nil, err
+	if !dotBridge {
+		if err := s.applyOpenAICodexTicket(ctx, account, upstreamModel, upstreamReq.Header); err != nil {
+			return nil, err
+		}
+		s.pinBoundCodexTicketHarvestIdentity(upstreamReq, account)
 	}
-	s.pinBoundCodexTicketHarvestIdentity(upstreamReq, account)
 
 	// 7. Send request
 	proxyURL := ""
@@ -535,6 +548,9 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		}
 		resp, err = s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 		if err != nil {
+			if dotBridge {
+				return nil, finishOpenAIDotBridgeError(c, writeAnthropicError, err)
+			}
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 		}
 		if account.Platform != PlatformGrok || attempt > 0 || resp.StatusCode != http.StatusBadRequest {
@@ -572,6 +588,9 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
+		if dotBridge {
+			return nil, s.writeOpenAIDotBridgeHTTPError(c, resp, writeAnthropicError)
+		}
 		respBody, upstreamMsg := s.readOpenAIUpstreamError(resp)
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
@@ -616,7 +635,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		s.updateGrokUsageFromResponse(withGrokTeamRateLimitModel(ctx, upstreamModel), account, resp.Header, resp.StatusCode)
 	}
 
-	if account.UsesOpenAICodexProtocol() && promptCacheKey != "" {
+	if nativeCodex && promptCacheKey != "" {
 		if turnState := strings.TrimSpace(resp.Header.Get("x-codex-turn-state")); turnState != "" {
 			s.bindOpenAICompatSessionTurnState(ctx, c, account, promptCacheKey, turnState)
 		}
@@ -672,6 +691,9 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	}
 
 	stampOpenAIResponsesUpstreamEndpoint(c, result)
+	if dotBridge && handleErr != nil {
+		handleErr = finishOpenAIDotBridgeError(c, writeAnthropicError, handleErr)
+	}
 	return result, handleErr
 }
 

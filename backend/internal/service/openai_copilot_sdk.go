@@ -5,7 +5,7 @@ import "context"
 // Stateful SDK turns must see downstream cancellation so that the next turn
 // cannot race a still-running agent. Ordinary providers retain usage draining.
 func openAIPassthroughContext(ctx context.Context, account *Account) (context.Context, context.CancelFunc) {
-	if account.IsCopilotSDKEnabled() && ctx != nil {
+	if (account.IsCopilotSDKEnabled() || account.IsOpenAIDotBridgeEnabled()) && ctx != nil {
 		return ctx, func() {}
 	}
 	return detachUpstreamContext(ctx)

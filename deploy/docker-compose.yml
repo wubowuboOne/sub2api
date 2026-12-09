@@ -16,7 +16,7 @@ services:
   # Sub2API Application
   # ===========================================================================
   sub2api:
-    image: ghcr.io/ranxi2001/sub2api:latest
+    image: ${SUB2API_IMAGE:-ghcr.io/ranxi2001/sub2api:latest}
     container_name: sub2api
     restart: unless-stopped
     security_opt:
@@ -172,6 +172,8 @@ services:
       # Fallbacks mirror Sub2API backend defaults so omitted values preserve behavior.
       - GATEWAY_FORCE_CODEX_CLI=${GATEWAY_FORCE_CODEX_CLI:-false}
       - GATEWAY_OPENAI_COMPACT_MODEL=${GATEWAY_OPENAI_COMPACT_MODEL:-gpt-5.5}
+      - GATEWAY_OPENAI_DOT_BRIDGE_URL=${GATEWAY_OPENAI_DOT_BRIDGE_URL:-http://dot-bridge:14326}
+      - GATEWAY_OPENAI_DOT_BRIDGE_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
       - GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING=${GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING:-false}
       - GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=${GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE:-false}
       - SUB2API_IMAGES_MAIN_MODEL=${SUB2API_IMAGES_MAIN_MODEL:-gpt-5.6-luna}
@@ -245,6 +247,29 @@ services:
       start_period: 120s
 
   # ===========================================================================
+  # Optional ChatGPT Dot Cloud bridge. Enable with --profile dot-bridge.
+  # The service is reachable only on the internal Compose network.
+  dot-bridge:
+    profiles: ["dot-bridge"]
+    build:
+      context: ./dot-bridge
+      dockerfile: Dockerfile
+    container_name: sub2api-dot-bridge
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+    environment:
+      - DOT_BRIDGE_INTERNAL_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
+      - HOST=0.0.0.0
+      - PORT=14326
+    networks:
+      - sub2api-network
+
   # PostgreSQL Database
   # ===========================================================================
   postgres:

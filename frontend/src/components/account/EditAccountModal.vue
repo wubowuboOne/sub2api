@@ -2493,6 +2493,38 @@
         </label>
       </div>
 
+      <div
+        v-if="openaiProxySupported && !siwcEnabled"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between">
+          <div>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.dotBridge') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.dotBridgeDesc') }}
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="edit-openai-dot-bridge-toggle"
+            :aria-label="t('admin.accounts.openai.dotBridge')"
+            :aria-pressed="openaiDotBridgeEnabled"
+            @click="openaiDotBridgeEnabled = !openaiDotBridgeEnabled"
+            :class="[
+              'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
+              openaiDotBridgeEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+            ]"
+          >
+            <span
+              :class="[
+                'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                openaiDotBridgeEnabled ? 'translate-x-5' : 'translate-x-0'
+              ]"
+            />
+          </button>
+        </div>
+      </div>
+
       <OpenAIRequestTimezoneField v-if="editingAccount?.platform === 'openai'" v-model="openAIRequestTimezone" />
       <ExtraImageModelsField
         v-if="editingAccount?.platform === 'openai' && editingAccount?.type === 'apikey'"
@@ -4936,6 +4968,7 @@ const openAIRequestTimezone = ref('Asia/Singapore')
 const extraImageModels = ref('')
 const extraImageModelPrefixes = ref('')
 const openaiPassthroughEnabled = ref(false)
+const openaiDotBridgeEnabled = ref(false)
 const openaiPassthroughModelFilterEnabled = ref(false)
 // OpenAI Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
@@ -5561,6 +5594,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   extraImageModels.value = ''
   extraImageModelPrefixes.value = ''
   openaiPassthroughEnabled.value = false
+  openaiDotBridgeEnabled.value = false
   openaiPassthroughModelFilterEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false
@@ -5625,6 +5659,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     extraImageModels.value = readExtraImageModels(extra?.extra_image_models)
     extraImageModelPrefixes.value = readExtraImageModels(extra?.extra_image_model_prefixes)
     openaiPassthroughEnabled.value = extra?.openai_passthrough === true || extra?.openai_oauth_passthrough === true
+    openaiDotBridgeEnabled.value = newAccount.type === 'oauth' && extra?.openai_dot_bridge === true
     openaiPassthroughModelFilterEnabled.value = extra?.openai_passthrough_model_filter === true
     openaiFlattenNamespacesEnabled.value =
       newAccount.type === 'oauth' && extra?.openai_responses_flatten_namespaces === true
@@ -7537,6 +7572,11 @@ const handleSubmit = async () => {
         newExtra.openai_copilot_sdk = true
       } else {
         delete newExtra.openai_copilot_sdk
+      }
+      if (openaiProxySupported.value && !siwcEnabled.value && openaiDotBridgeEnabled.value) {
+        newExtra.openai_dot_bridge = true
+      } else {
+        delete newExtra.openai_dot_bridge
       }
       if (openaiPassthroughEnabled.value) {
         newExtra.openai_passthrough = true

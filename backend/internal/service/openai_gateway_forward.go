@@ -282,7 +282,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if account.IsSIWCEnabled() {
 		return s.forwardSIWC(ctx, c, account, body, startTime)
 	}
-	if !account.IsExcelOAuth() && account.IsPrismBrowserEnabledForModel(modelForBPS) && s.prismBrowserGloballyEnabled(ctx) {
+	if !account.IsOpenAIDotBridgeEnabled() && !account.IsExcelOAuth() && account.IsPrismBrowserEnabledForModel(modelForBPS) && s.prismBrowserGloballyEnabled(ctx) {
 		if account.OpenAIRequestProxyEnabled() {
 			return nil, writeOpenAIRequestProxyError(c, "openai_proxy_route_unsupported", "Request proxy routing is unavailable for Prism")
 		}
@@ -292,7 +292,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		(!account.IsExcelBPSEnabledForModel(modelForBPS) || account.excelBPSNativeFallbackReason(body) != "") {
 		return nil, errors.New("bps probe path is unavailable")
 	}
-	if account.IsExcelBPSEnabledForModel(modelForBPS) && s.excelBPSGloballyEnabled(ctx) {
+	if !account.IsOpenAIDotBridgeEnabled() && account.IsExcelBPSEnabledForModel(modelForBPS) && s.excelBPSGloballyEnabled(ctx) {
 		return s.forwardExcelBPS(withOpenAITransportMode(ctx, "bps"), c, account, body, startTime)
 	}
 	proxyCtx, releaseProxy, proxyErr := s.beginOpenAIRequestProxy(ctx, c, account)
@@ -301,6 +301,19 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	defer releaseProxy()
 	ctx = proxyCtx
+
+	if account.IsOpenAIDotBridgeEnabled() {
+		if openAIResponsesRequestPathSuffix(c) != "" {
+			const message = "Dot Cloud bridge supports POST /v1/responses without a subpath"
+			writeOpenAIPassthroughErrorEnvelope(c, http.StatusBadRequest, nil, message)
+			return nil, errors.New(message)
+		}
+		body, _ = apicompat.ApplyCodexLegacyContext(ctx, body)
+		view := newOpenAIRequestView(body)
+		SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
+		return s.forwardOpenAIPassthrough(ctx, c, account, body, canonicalImageIntentBody, view.Model, false,
+			extractOpenAIReasoningEffortFromBody(body, account.GetMappedModel(view.Model)), view.Stream, startTime)
+	}
 
 	if account.IsOpenAIOAuthLike() {
 		stripped, changed, stripErr := stripOpenAICodexUnsupportedWebSearchFields(body)
@@ -2157,6 +2170,9 @@ func shouldAdaptDeepSeekResponsesClientTools(account *Account, body []byte, comp
 }
 
 func (s *OpenAIGatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Context, account *Account, body []byte, token string, isStream bool, promptCacheKey string, isCodexCLI bool) (*http.Request, error) {
+	if account.IsOpenAIDotBridgeEnabled() {
+		return s.buildOpenAIDotBridgeRequest(ctx, c, account, body, token)
+	}
 	defer requesttiming.Observe(ctx, "build_upstream_request")()
 	if account.IsSIWCEnabled() {
 		return s.buildSIWCRequest(ctx, c, body, token)

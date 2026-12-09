@@ -138,11 +138,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	ctx = withOpenAITransportMode(ctx, "passthrough")
+	dotBridge := account.IsOpenAIDotBridgeEnabled()
 	requestedModel := reqModel
 	upstreamPassthroughModel := ""
 	// Gateway accounts retain explicit portable mappings even though their
 	// transport uses passthrough. Legacy passthrough keeps its original contract.
-	if account != nil && account.gatewayProtocolSource != nil {
+	if dotBridge || (account != nil && account.gatewayProtocolSource != nil) {
 		mappedModel := account.GetMappedModel(reqModel)
 		if mappedModel != "" && mappedModel != reqModel {
 			nextBody, setErr := sjson.SetBytes(body, "model", mappedModel)
@@ -167,7 +168,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 	}
 
-	if account != nil && account.UsesOpenAICodexProtocol() {
+	if !dotBridge && account != nil && account.UsesOpenAICodexProtocol() {
 		if rejectReason := detectOpenAIPassthroughInstructionsRejectReason(reqModel, body); rejectReason != "" {
 			rejectMsg := "OpenAI codex passthrough requires a non-empty instructions field"
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
@@ -246,7 +247,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			}
 		}
 	}
-	if account != nil && account.IsOpenAI() && !account.IsCopilotSDKEnabled() {
+	if !dotBridge && account != nil && account.IsOpenAI() && !account.IsCopilotSDKEnabled() {
 		responsesLite := isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader)) || isOpenAIResponsesLiteWebSocketPayload(body)
 		normalizedBody, normalized, normalizeErr := normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{
 			Config:        s.cfg,
@@ -404,6 +405,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if admissionErr != nil {
 			return nil, admissionErr
 		}
+		if latest.IsOpenAIDotBridgeEnabled() != dotBridge {
+			return nil, denyOpenAITurn("account_binding_changed")
+		}
 		account = latest
 		token, _, err := s.GetAccessToken(ctx, account)
 		if err != nil {
@@ -418,11 +422,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		upstreamReq, buildErr := s.buildUpstreamRequestOpenAIPassthrough(upstreamCtx, c, account, body, token)
 		releaseUpstreamCtx()
 		if buildErr != nil {
+			if dotBridge {
+				return nil, finishOpenAIDotBridgeError(c, writeResponsesError, buildErr)
+			}
 			return nil, buildErr
 		}
 
-		if err := s.applyOpenAICodexTicket(ctx, account, actualModel, upstreamReq.Header); err != nil {
-			return nil, err
+		if !dotBridge {
+			if err := s.applyOpenAICodexTicket(ctx, account, actualModel, upstreamReq.Header); err != nil {
+				return nil, err
+			}
 		}
 		upstreamStart := time.Now()
 		resp, err = func() (*http.Response, error) {
@@ -432,6 +441,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
+			if dotBridge {
+				return nil, finishOpenAIDotBridgeError(c, writeResponsesError, err)
+			}
 			if account.IsCopilotSDKEnabled() {
 				// Replaying a stateful turn after an ambiguous transport error can
 				// duplicate work. Let the client decide how to recover explicitly.
@@ -443,6 +455,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 		}
 		if resp.StatusCode >= 400 {
+			if dotBridge {
+				defer resp.Body.Close()
+				return nil, s.writeOpenAIDotBridgeHTTPError(c, resp, writeResponsesError)
+			}
 			// Peek only to identify an invalid task. Restore the body so the existing
 			// passthrough error handling sees the same response after recovery fails.
 			probeBody := s.readUpstreamErrorBody(resp)
@@ -521,6 +537,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				return nil, handleOpenAIHTTPPhaseError(c, account, phaseErr)
 			}
 			if handleErr != nil {
+				if dotBridge {
+					defer resp.Body.Close()
+					return nil, finishOpenAIDotBridgeError(c, writeResponsesError, handleErr)
+				}
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
 				); retry {
@@ -570,6 +590,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				return nil, handleOpenAIHTTPPhaseError(c, account, phaseErr)
 			}
 			if handleErr != nil {
+				if dotBridge {
+					defer resp.Body.Close()
+					return nil, finishOpenAIDotBridgeError(c, writeResponsesError, handleErr)
+				}
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignal(
 					c, account, requestedModel, body, handleErr, compactModelFallbackRetried, resp,
 				); retry {
@@ -680,6 +704,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAIPassthrough(
 	token string,
 ) (*http.Request, error) {
 	defer requesttiming.Observe(ctx, "build_upstream_request")()
+	if account.IsOpenAIDotBridgeEnabled() {
+		return s.buildOpenAIDotBridgeRequest(ctx, c, account, body, token)
+	}
 	if account.IsSIWCEnabled() {
 		return s.buildSIWCRequest(ctx, c, body, token)
 	}

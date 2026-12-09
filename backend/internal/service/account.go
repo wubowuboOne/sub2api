@@ -2591,6 +2591,14 @@ func (a *Account) IsOveragesEnabled() bool {
 // 新字段：accounts.extra.openai_passthrough。
 // 兼容字段：accounts.extra.openai_oauth_passthrough（历史 OAuth 开关）。
 // 字段缺失或类型不正确时，按 false（关闭）处理。
+func (a *Account) IsOpenAIDotBridgeEnabled() bool {
+	if a == nil || !a.IsOpenAI() || a.Type != AccountTypeOAuth || a.IsShadow() ||
+		a.IsOpenAIAgentIdentity() || a.IsOpenAIPersonalAccessToken() || a.IsExcelOAuth() || a.IsSIWCEnabled() {
+		return false
+	}
+	return a.Extra != nil && a.Extra["openai_dot_bridge"] == true
+}
+
 func (a *Account) IsOpenAIPassthroughEnabled() bool {
 	if a.IsCopilotSDKEnabled() {
 		return true

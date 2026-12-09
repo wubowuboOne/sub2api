@@ -38,7 +38,7 @@ func (s *OpenAIGatewayService) applySafetyPromptToRequest(req *http.Request, acc
 	if !account.IsOpenAIOAuthLike() || req.Method != http.MethodPost || req.URL == nil {
 		return req, nil
 	}
-	if s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account) {
+	if !account.IsOpenAIDotBridgeEnabled() && s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account) {
 		// Avoid double injection when the legacy safety-prompt transport plugin is active.
 		return req, nil
 	}

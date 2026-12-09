@@ -152,6 +152,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		return nil, admissionErr
 	}
 	account = latest
+	dotBridge := account.IsOpenAIDotBridgeEnabled()
 	// Alias normalization must follow the payload shape: Responses-shaped
 	// Chat requests may bypass the typed converter and go straight upstream.
 	isResponsesShape := chatUsesResponsesShape(body)
@@ -317,9 +318,16 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		// it from ChatCompletionsRequest and drops unknown fields naturally),
 		// we must filter these fields explicitly here — otherwise the upstream
 		// rejects the request with "Unsupported parameter: ...".
-		for _, field := range cursorResponsesUnsupportedFields {
-			if stripped, derr := sjson.DeleteBytes(responsesBody, field); derr == nil {
-				responsesBody = stripped
+		if dotBridge {
+			responsesBody, err = sjson.SetBytes(responsesBody, "stream", true)
+			if err != nil {
+				return nil, fmt.Errorf("set streaming mode for Dot Cloud: %w", err)
+			}
+		} else {
+			for _, field := range cursorResponsesUnsupportedFields {
+				if stripped, derr := sjson.DeleteBytes(responsesBody, field); derr == nil {
+					responsesBody = stripped
+				}
 			}
 		}
 		var normalizedServiceTier string
@@ -374,7 +382,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	logger.L().Debug("openai chat_completions: model mapping applied", logFields...)
 
-	if account.UsesOpenAICodexProtocol() {
+	if account.UsesOpenAICodexProtocol() && !dotBridge {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
 			return nil, fmt.Errorf("unmarshal for codex transform: %w", err)
@@ -476,6 +484,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		if err != nil {
 			return nil, err
 		}
+		if latest.IsOpenAIDotBridgeEnabled() != dotBridge {
+			return nil, denyOpenAITurn("account_binding_changed")
+		}
 		account = latest
 	}
 	token, _, err := s.GetAccessToken(ctx, account)
@@ -484,7 +495,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 
 	// 6. Build upstream request
-	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	upstreamCtx, releaseUpstreamCtx := openAIPassthroughContext(ctx, account)
 	cancelUpstream := func() {}
 	if clientStream {
 		upstreamCtx, cancelUpstream = context.WithCancel(upstreamCtx)
@@ -493,10 +504,13 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	upstreamReq, err := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, promptCacheKey, false)
 	releaseUpstreamCtx()
 	if err != nil {
+		if dotBridge {
+			return nil, finishOpenAIDotBridgeError(c, writeChatCompletionsError, err)
+		}
 		return nil, fmt.Errorf("build upstream request: %w", err)
 	}
 
-	if promptCacheKey != "" {
+	if !dotBridge && promptCacheKey != "" {
 		if session := s.harvestPinnedSessionForModel(ctx, account, upstreamModel); session != "" {
 			upstreamReq.Header.Set("session_id", session)
 		} else {
@@ -516,6 +530,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		if dotBridge {
+			return nil, finishOpenAIDotBridgeError(c, writeChatCompletionsError, err)
+		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
 	defer func() {
@@ -525,6 +542,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
+		if dotBridge {
+			return nil, s.writeOpenAIDotBridgeHTTPError(c, resp, writeChatCompletionsError)
+		}
 		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
@@ -615,6 +635,9 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		notifyOpenAIAutoReset(*account.ParentAccountID)
 	}
 
+	if dotBridge && handleErr != nil {
+		handleErr = finishOpenAIDotBridgeError(c, writeChatCompletionsError, handleErr)
+	}
 	return result, handleErr
 }
 
