@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -176,4 +177,94 @@ func TestOpenAIDotBridgeMessagesFailureAndCancel(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOpenAIDotBridgeCompactRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		fast, ultra bool
+		tier        string
+	}{
+		{"client", false, false, "flex"},
+		{"group fast", true, false, "priority"},
+		{"group ultrafast", false, true, "ultrafast"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured []byte
+			dot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, openAIDotBridgePath+"/compact", r.URL.Path)
+				var err error
+				captured, err = io.ReadAll(r.Body)
+				require.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"id":"resp_compact_fixture","object":"response.compaction","model":"gpt-6.1-sol","output":[{"type":"compaction","id":"cmp_fixture","encrypted_content":"dot-summary-v1:QUxQSEE"}],"usage":{"input_tokens":123,"output_tokens":12,"total_tokens":135}}`)
+			}))
+			defer dot.Close()
+			svc := dotTestService(dot)
+			account := dotTestAccount(true)
+			// Compact-only maps must not replace the corresponding normal model for Dot.
+			account.Credentials["compact_model_mapping"] = map[string]any{"claude-opus-5-5": "gpt-6-luna"}
+			body := []byte(`{"model":"claude-opus-5-5","input":[{"role":"user","content":"EARLY_ALPHA"}],"reasoning":{"effort":"low"},"service_tier":"flex","stream":true}`)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", bytes.NewReader(body))
+			c.Set("api_key", &APIKey{ID: 19})
+			ctx := context.WithValue(c.Request.Context(), ctxkey.Group, &Group{
+				ID: 7, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true,
+				ForceOpenAIFast: tc.fast, ForceOpenAIUltrafast: tc.ultra,
+			})
+			c.Request = c.Request.WithContext(ctx)
+			result, err := svc.Forward(ctx, c, account, body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(captured, "model").String())
+			require.Equal(t, tc.tier, gjson.GetBytes(captured, "service_tier").String())
+			require.Equal(t, "low", gjson.GetBytes(captured, "reasoning.effort").String())
+			require.Contains(t, string(captured), "EARLY_ALPHA")
+			require.Equal(t, "response.compaction", gjson.Get(w.Body.String(), "object").String())
+			require.Equal(t, "dot-summary-v1:QUxQSEE", gjson.Get(w.Body.String(), "output.0.encrypted_content").String())
+			require.Equal(t, 123, result.Usage.InputTokens)
+			require.Equal(t, 12, result.Usage.OutputTokens)
+			require.False(t, result.Stream)
+			require.NotNil(t, result.ReasoningEffort)
+			require.Equal(t, "low", *result.ReasoningEffort)
+		})
+	}
+}
+
+func TestOpenAIDotBridgeRejectsUnknownSubpath(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/unknown", nil)
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	_, err := svc.Forward(c.Request.Context(), c, dotTestAccount(true), []byte(`{"model":"gpt-6.1-sol","input":"hi"}`))
+	require.Error(t, err)
+}
+
+func TestOpenAIDotBridgeCompactAccountCapabilityAndProbe(t *testing.T) {
+	account := dotTestAccount(true)
+	account.Extra["openai_compact_supported"] = false
+	supported, known := account.OpenAICompactSupportKnown()
+	require.True(t, known)
+	require.True(t, supported, "Dot summary emulation is independent of stale native compact capability")
+	require.Equal(t, 2, openAICompactSupportTier(account))
+	account.Extra["openai_compact_mode"] = OpenAICompactModeForceOff
+	require.False(t, account.AllowsOpenAICompact(), "explicit compact disable remains authoritative")
+	delete(account.Extra, "openai_compact_mode")
+
+	var called bool
+	dot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		require.Equal(t, openAIDotBridgePath+"/compact", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"resp_compact_admin","object":"response.compaction","output":[{"type":"compaction","encrypted_content":"dot-summary-v1:QUxQSEE"}],"usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}`)
+	}))
+	defer dot.Close()
+	svc := &AccountTestService{openaiGatewayService: dotTestService(dot)}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/73/test", nil)
+	require.NoError(t, svc.testDotCompactConnection(c, account, "gpt-6.1-sol", "Remember ALPHA"))
+	require.True(t, called)
+	require.Contains(t, w.Body.String(), `"type":"test_complete"`)
+	require.Contains(t, w.Body.String(), `"success":true`)
 }

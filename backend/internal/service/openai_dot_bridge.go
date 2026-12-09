@@ -35,6 +35,9 @@ func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
 	}
 	// The HTTP request is carried only over the worker's Unix socket.
 	target := "http://dot.invalid" + openAIDotBridgePath
+	if IsOpenAIResponsesCompactPath(c) {
+		target += "/compact"
+	}
 	req, err := http.NewRequestWithContext(context.WithValue(ctx, openAIDotBridgeRequestKey{}, struct{}{}), http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build Dot Cloud bridge request: %w", err)

@@ -16,6 +16,7 @@ export async function probe(serverPath, body, env = {}) {
   const constants = await import(pathToFileURL(join(root, "lib/constants.mjs")))
   const aeon = await import(pathToFileURL(join(root, "lib/aeon-client.mjs")))
   const translator = await import(pathToFileURL(join(root, "lib/translator.mjs")))
+  const compact = await import(pathToFileURL(join(root, "lib/compact.mjs")))
   const { RPC_METHODS } = constants
   const calls = []
   const upstreamFetch = async (_url, init) => {
@@ -41,7 +42,7 @@ export async function probe(serverPath, body, env = {}) {
   }
   let handler
   runInNewContext((await readFile(serverPath, "utf8")).replace(/^import .+$/gm, ""), {
-    ...constants, ...aeon, ...translator,
+    ...constants, ...aeon, ...translator, ...compact,
     createServer: fn => { handler = fn; return { listen() {} } },
     Readable, pipeline, fetch: upstreamFetch,
     HttpsProxyAgent: class { constructor() { throw new Error("Unexpected proxy") } },

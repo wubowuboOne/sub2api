@@ -1,3 +1,4 @@
+import { executeCompactRequest, hasCompactionTrigger } from "./lib/compact.mjs"
 import { createServer } from "node:http"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
@@ -80,7 +81,8 @@ const server = createServer(async (req, res) => {
   if (req.method === "GET" && pathname === "/healthz") {
     return sendJSON(res, 200, { ok: true })
   }
-  if (req.method !== "POST" || pathname !== "/internal/v1/responses") {
+  const compactPath = pathname === "/internal/v1/responses/compact"
+  if (req.method !== "POST" || (pathname !== "/internal/v1/responses" && !compactPath)) {
     return sendJSON(res, 404, { error: { message: "Not found", type: "not_found" } })
   }
 
@@ -115,14 +117,20 @@ const server = createServer(async (req, res) => {
     // Go has already applied the group's tier and the global Fast/Flex policy.
     // Do not re-enable a filtered tier or reinterpret Fast through worker defaults.
     // Keep reasoning fields untouched so the downstream effort remains authoritative.
-    const parsed = parseResponsesRequest({ ...body, service_tier: body.service_tier ?? "default", speed: undefined }, {
+    const canonicalBody = { ...body, service_tier: body.service_tier ?? "default", speed: undefined }
+    const defaults = {
       defaultEffort: normalizeEffort(process.env.DOT_BRIDGE_DEFAULT_EFFORT, "max"),
       modelContextWindow: MAX_MODEL_CONTEXT_WINDOW,
       reasoningSummary: true,
-    })
+    }
+    const compact = compactPath || hasCompactionTrigger(body)
+    const parsed = compact ? canonicalBody : parseResponsesRequest(canonicalBody, defaults)
+    const execute = compact
+      ? (data, cred, options) => executeCompactRequest(data, cred, options, defaults, { nativeV2: !compactPath })
+      : executeProtocolRequest
     const { fetchImpl, agent } = proxyFetch(String(req.headers["x-sub2api-proxy-url"] || "").trim())
     proxyAgent = agent
-    const webResponse = await executeProtocolRequest(
+    const webResponse = await execute(
       parsed,
       {
         accessToken,

@@ -1398,6 +1398,11 @@ func (a *Account) OpenAICompactSupportKnown() (supported bool, known bool) {
 		return false, true
 	}
 
+	// Dot emulates compaction using the mapped text model, independently of
+	// previously probed native compact support. Explicit force-off above still wins.
+	if a.IsOpenAIDotBridgeEnabled() {
+		return true, true
+	}
 	if a.Extra == nil {
 		return false, false
 	}

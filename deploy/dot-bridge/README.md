@@ -10,10 +10,16 @@ To build from source, run `docker build -t sub2api:dot-cloud .` from the reposit
 
 ## Verify the bridge
 
-Run **Test Account Connection** for the saved account with a model such as `gpt-6.2-sol`. The worker handles HTTP Messages, Chat Completions, and Responses. The dedicated `/v1/responses/compact` endpoint and Responses WebSocket ingress require a different account. Dot continuation and pending tool state live in worker memory. After a restart, send complete conversation history to reestablish context.
+Run **Test Account Connection** for the saved account with a model such as `gpt-6.2-sol`. The worker handles HTTP Messages, Chat Completions, and Responses. The dedicated `/v1/responses/compact` endpoint and Responses `compaction_trigger` use the same mapped text model for a model-generated handoff summary. Responses WebSocket ingress requires a different account. Dot continuation and pending tool state live in worker memory. After a restart, send complete conversation history to reestablish context.
 
 ## Group speed and client reasoning
 
 The gateway's group settings select the speed tier before forwarding to Dot: **Force Fast** sends priority, translated to Dot fast; **Force Ultra Fast** sends ultrafast on eligible models/accounts. If both switches are enabled, eligible Ultra Fast takes precedence; otherwise the existing Fast fallback applies. OAuth-only restrictions, model/plan eligibility and global Fast/Flex filtering/blocking still apply. The worker honors the resulting canonical service_tier; DOT_BRIDGE_DEFAULT_SERVICE_TIER and stale client speed/serviceTier aliases cannot override it or restore a filtered tier. No group override means the gateway's permitted client tier is retained. The upstream response reports the actually applied tier.
 
 Reasoning effort is independent of speed. The worker preserves downstream reasoning.effort, reasoning_effort or effort with existing normalization (ultra maps to max). Only an omitted/invalid effort uses DOT_BRIDGE_DEFAULT_EFFORT, whose existing fallback is max.
+
+## Compaction compatibility
+
+POST /v1/responses/compact returns response.compaction JSON. A compaction_trigger input on /v1/responses returns a compaction output item (including buffered SSE when stream=true). The same normal account model mapping, group speed policy and downstream reasoning effort apply; compact-only fallback model mappings are not used for Dot. Send full input history, not only previous_response_id. Summary turns never register client tools or execute historical tool calls.
+
+This is lossy, model-generated text summarization, NOT native OpenAI encrypted reasoning compaction. The encrypted_content wire field carries a provider-specific dot-summary-v1 portable summary encoding (base64url, NOT encryption). It can be replayed through this bridge after restart without a cache; it is not portable to official OpenAI or other providers. Treat it as sensitive conversation data. Foreign opaque compaction without readable summary is rejected, never silently dropped. Requests over 500000 serialized UTF-8 history bytes are rejected instead of silently truncated. Images/audio are not interpreted by this text summary. Recheck critical facts after compaction.

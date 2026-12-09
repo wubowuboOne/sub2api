@@ -1034,7 +1034,10 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		if s.openaiGatewayService == nil {
 			return s.sendErrorAndEnd(c, "Dot Cloud gateway is unavailable")
 		}
-		if mode == AccountTestModeCompact || mode == AccountTestModeBPSTools {
+		if mode == AccountTestModeCompact {
+			return s.testDotCompactConnection(c, account, modelID, prompt)
+		}
+		if mode == AccountTestModeBPSTools {
 			return s.sendErrorAndEnd(c, "This test mode is unavailable for Dot Cloud")
 		}
 		return s.testResponsesGatewayAccountConnection(c, account, modelID, prompt)

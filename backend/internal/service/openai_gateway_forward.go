@@ -303,16 +303,16 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	ctx = proxyCtx
 
 	if account.IsOpenAIDotBridgeEnabled() {
-		if openAIResponsesRequestPathSuffix(c) != "" {
-			const message = "Dot Cloud bridge supports POST /v1/responses without a subpath"
+		if suffix := openAIResponsesRequestPathSuffix(c); suffix != "" && suffix != "/compact" {
+			const message = "Dot Cloud bridge supports POST /v1/responses and /v1/responses/compact"
 			writeOpenAIPassthroughErrorEnvelope(c, http.StatusBadRequest, nil, message)
 			return nil, errors.New(message)
 		}
 		body, _ = apicompat.ApplyCodexLegacyContext(ctx, body)
 		view := newOpenAIRequestView(body)
-		SetActualOpenAIUpstreamEndpoint(c, openAIResponsesUpstreamEndpoint)
+		SetActualOpenAIUpstreamEndpoint(c, endpoint)
 		return s.forwardOpenAIPassthrough(ctx, c, account, body, canonicalImageIntentBody, view.Model, false,
-			extractOpenAIReasoningEffortFromBody(body, account.GetMappedModel(view.Model)), view.Stream, startTime)
+			extractOpenAIReasoningEffortFromBody(body, account.GetMappedModel(view.Model)), view.Stream && !IsOpenAIResponsesCompactPath(c), startTime)
 	}
 
 	if account.IsOpenAIOAuthLike() {

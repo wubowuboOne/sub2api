@@ -1,3 +1,4 @@
+import { restoreDotCompactionInput, readCompactionSummary } from "./compact-codec.mjs"
 import crypto from "node:crypto"
 import {
   AEON_CLOUD_BASELINE_TOKENS,
@@ -1149,7 +1150,7 @@ function extractTextAndImages(content) {
       const mt = part.source.media_type || "image/png"
       images.push({ image: { image: { url: `data:${mt};base64,${part.source.data}` } } })
     } else if (part.type === "compaction") {
-      const compVal = part.content ?? part.summary ?? part.text
+      const compVal = readCompactionSummary(part)
       if (typeof compVal === "string" && compVal.trim()) {
         texts.push(compVal.trim())
       } else if (Array.isArray(compVal)) {
@@ -1290,6 +1291,7 @@ function resolveRequestEffort(rawBodyEffort, defaults = {}) {
 }
 
 export function parseResponsesRequest(body, defaults = {}) {
+  body = { ...body, input: restoreDotCompactionInput(body?.input) }
   const model = stripProviderPrefix(body?.model || defaults.model || "gpt-6.2-sol")
   const effort = resolveRequestEffort(
     body?.reasoning?.effort || body?.reasoning_effort || body?.effort,
