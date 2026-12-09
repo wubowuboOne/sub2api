@@ -2592,6 +2592,9 @@ export async function executeProtocolRequest(
   const msgId = `msg_${crypto.randomBytes(12).toString("hex")}`
   const createdAt = Math.floor(Date.now() / 1000)
 
+  // A tool result without an earlier assistant turn depends on the parked Dot thread.
+  const canReplayFullHistory = parsed.canReplayFullHistory !== false &&
+    (!parsed.toolResults?.length || parsed.filteredTurns?.some((turn) => turn.role === "assistant"))
   const streamOpts = {
     model: parsed.model,
     effort: parsed.effort,
@@ -2612,7 +2615,7 @@ export async function executeProtocolRequest(
     warmPool,
     previousResponseId: parsed.previousResponseId,
     threadId: explicitThreadId,
-    canReplayFullHistory: parsed.canReplayFullHistory,
+    canReplayFullHistory,
     estimatedPromptTokens: parsed.estimatedPromptTokens || 0,
     estimatedDeltaTokens: parsed.estimatedDeltaTokens || 0,
     sessionManager,

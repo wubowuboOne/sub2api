@@ -42,7 +42,22 @@ export function credPrincipalKey(cred) {
 }
 
 function isMissingThreadError(err) {
-  return Number(err?.httpStatus) === 404
+  const status = Number(err?.httpStatus)
+  if (status === 404) return true
+  if (status !== 400) return false
+  const message = String(err?.message ?? "")
+  return [RPC_METHODS.RESUME, RPC_METHODS.RESPOND_SERVER_REQUEST].some((method) => {
+    const prefix = `ASB ${method} failed (HTTP 400): `
+    return message.startsWith(prefix) &&
+      /^thread not found(?:\s*:|\s*$)/i.test(message.slice(prefix.length))
+  })
+}
+
+function missingToolResultThreadError() {
+  return new AsbRpcError("Tool result thread is unavailable; resend the full conversation", {
+    httpStatus: 400,
+    errorCode: "tool_result_thread_not_found",
+  })
 }
 
 export function extractCodexErrorInfo(errObj) {
@@ -1006,9 +1021,9 @@ export class AeonChildSessionManager {
         } catch (err) {
           if (signal?.aborted || !isMissingThreadError(err)) throw err
           this.deleteChain(previousResponseId, cred)
-          if (!canReplayFullHistory) throw err
         }
-      } else if (!canReplayFullHistory) {
+      }
+      if (!canReplayFullHistory) {
         throw new AsbRpcError("Previous response is unavailable; resend the full conversation", {
           httpStatus: 400,
           errorCode: "previous_response_not_found",
@@ -1679,6 +1694,9 @@ export async function* executeAeonChildStream(
   // --- Path 1: Resume parked cloud turn by delivering client tool results via RespondServerRequest ---
   let fallbackFromPath1 = false
   const matchedPending = sessionManager.matchPendingToolResults(cred, toolResults)
+  if (!matchedPending && toolResults?.length && !canReplayFullHistory) {
+    throw missingToolResultThreadError()
+  }
   if (matchedPending) {
     matchedPending.inFlight = true
     const attachCtl = new AbortController()
@@ -1689,6 +1707,7 @@ export async function* executeAeonChildStream(
     }
 
     let resumed = false
+    let acceptedToolResult = false
     let parkedAgain = false
     let pendingSettled = false
     let emittedOutput = false
@@ -1702,8 +1721,6 @@ export async function* executeAeonChildStream(
       const toAnswer = [...matchedPending.calls.values()].filter((c) => !c.answered)
       for (const entry of toAnswer) {
         const resItem = byCallId.get(entry.callId)
-        entry.answered = true
-        matchedPending.answeredRequestIds.add(entry.requestId)
         await respondDynamicToolCall(cred, {
           threadId,
           requestId: entry.requestId,
@@ -1713,6 +1730,9 @@ export async function* executeAeonChildStream(
           signal: attachCtl.signal,
           grpcUrl,
         })
+        acceptedToolResult = true
+        entry.answered = true
+        matchedPending.answeredRequestIds.add(entry.requestId)
       }
       resumed = true
 
@@ -1786,20 +1806,13 @@ export async function* executeAeonChildStream(
     } catch (err) {
       pendingSettled = true
       sessionManager.clearPendingTurn(threadId)
-      const canRecoverOverflow =
-        canFallbackFull && !emittedOutput && isContextWindowExceededError(err) && !signal?.aborted
-      if (canRecoverOverflow) {
-        fallbackFromPath1 = true
-      } else if (
-        resumed ||
-        signal?.aborted ||
-        !isMissingThreadError(err) ||
-        !canFallbackFull
-      ) {
-        throw err
-      } else {
-        fallbackFromPath1 = true
+      const canRecoverOverflow = canFallbackFull && (!acceptedToolResult || resumed) &&
+        !emittedOutput && isContextWindowExceededError(err) && !signal?.aborted
+      if (!canRecoverOverflow) {
+        if (resumed || acceptedToolResult || signal?.aborted || !isMissingThreadError(err)) throw err
+        if (!canFallbackFull) throw missingToolResultThreadError()
       }
+      fallbackFromPath1 = true
     } finally {
       if (!pendingSettled && !parkedAgain) {
         sessionManager.clearPendingTurn(threadId)
