@@ -5,7 +5,7 @@ import { HttpsProxyAgent } from "https-proxy-agent"
 import { SocksProxyAgent } from "socks-proxy-agent"
 import fetch from "node-fetch"
 
-import { MAX_MODEL_CONTEXT_WINDOW, normalizeEffort, normalizeServiceTier } from "./lib/constants.mjs"
+import { MAX_MODEL_CONTEXT_WINDOW, normalizeEffort } from "./lib/constants.mjs"
 import { AeonChildSessionManager } from "./lib/aeon-client.mjs"
 import { classifyProtocolError, executeProtocolRequest, parseResponsesRequest } from "./lib/translator.mjs"
 
@@ -112,9 +112,11 @@ const server = createServer(async (req, res) => {
     if (!sessionScope) {
       return sendJSON(res, 400, { error: { message: "Missing gateway session scope", type: "invalid_request_error" } })
     }
-    const parsed = parseResponsesRequest(body, {
+    // Go has already applied the group's tier and the global Fast/Flex policy.
+    // Do not re-enable a filtered tier or reinterpret Fast through worker defaults.
+    // Keep reasoning fields untouched so the downstream effort remains authoritative.
+    const parsed = parseResponsesRequest({ ...body, service_tier: body.service_tier ?? "default", speed: undefined }, {
       defaultEffort: normalizeEffort(process.env.DOT_BRIDGE_DEFAULT_EFFORT, "max"),
-      defaultServiceTier: normalizeServiceTier(process.env.DOT_BRIDGE_DEFAULT_SERVICE_TIER, null),
       modelContextWindow: MAX_MODEL_CONTEXT_WINDOW,
       reasoningSummary: true,
     })

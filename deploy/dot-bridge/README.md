@@ -11,3 +11,9 @@ To build from source, run `docker build -t sub2api:dot-cloud .` from the reposit
 ## Verify the bridge
 
 Run **Test Account Connection** for the saved account with a model such as `gpt-6.2-sol`. The worker handles HTTP Messages, Chat Completions, and Responses. The dedicated `/v1/responses/compact` endpoint and Responses WebSocket ingress require a different account. Dot continuation and pending tool state live in worker memory. After a restart, send complete conversation history to reestablish context.
+
+## Group speed and client reasoning
+
+The gateway's group settings select the speed tier before forwarding to Dot: **Force Fast** sends priority, translated to Dot fast; **Force Ultra Fast** sends ultrafast on eligible models/accounts. If both switches are enabled, eligible Ultra Fast takes precedence; otherwise the existing Fast fallback applies. OAuth-only restrictions, model/plan eligibility and global Fast/Flex filtering/blocking still apply. The worker honors the resulting canonical service_tier; DOT_BRIDGE_DEFAULT_SERVICE_TIER and stale client speed/serviceTier aliases cannot override it or restore a filtered tier. No group override means the gateway's permitted client tier is retained. The upstream response reports the actually applied tier.
+
+Reasoning effort is independent of speed. The worker preserves downstream reasoning.effort, reasoning_effort or effort with existing normalization (ultra maps to max). Only an omitted/invalid effort uses DOT_BRIDGE_DEFAULT_EFFORT, whose existing fallback is max.
