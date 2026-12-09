@@ -18,8 +18,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const dotTestToken = "synthetic-sidecar-secret-for-tests-only"
-
 func dotTestAccount(enabled bool) *Account {
 	return &Account{
 		ID: 73, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Concurrency: 1,
@@ -33,7 +31,7 @@ func dotTestAccount(enabled bool) *Account {
 
 func dotTestService(url string) *OpenAIGatewayService {
 	return &OpenAIGatewayService{
-		cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAIDotBridgeURL: url, OpenAIDotBridgeToken: dotTestToken}},
+		cfg:          &config.Config{Gateway: config.GatewayConfig{OpenAIDotBridgeURL: url}},
 		httpUpstream: &httpUpstreamStub{resp: openAICompatSSECompletedResponse("resp_native", "gpt-6.1-sol")},
 	}
 }
@@ -41,7 +39,7 @@ func dotTestService(url string) *OpenAIGatewayService {
 func TestOpenAIDotBridgeMessages(t *testing.T) {
 	requests := make(chan []byte, 4)
 	dot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != openAIDotBridgePath || r.Header.Get("X-Dot-Bridge-Token") != dotTestToken ||
+		if r.URL.Path != openAIDotBridgePath || r.Header.Get("X-Dot-Bridge-Token") != "" ||
 			r.Header.Get("X-Sub2API-Upstream-Token") != "synthetic-oauth-token" || r.Header.Get("X-Sub2API-Session-Scope") != "73:19" {
 			t.Error("incorrect sidecar path, credentials, or scope")
 			http.Error(w, "invalid request", http.StatusBadRequest)

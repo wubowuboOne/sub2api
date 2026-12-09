@@ -47,9 +47,8 @@ func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
 		return nil, errors.New("Dot Cloud bridge is not configured")
 	}
 	baseURL := strings.TrimSpace(s.cfg.Gateway.OpenAIDotBridgeURL)
-	bridgeToken := strings.TrimSpace(s.cfg.Gateway.OpenAIDotBridgeToken)
-	if baseURL == "" || len(bridgeToken) < 32 {
-		return nil, errors.New("Dot Cloud bridge requires a private URL and a shared token of at least 32 characters")
+	if baseURL == "" {
+		return nil, errors.New("Dot Cloud bridge requires a private URL")
 	}
 	parsedBase, err := url.Parse(baseURL)
 	if err != nil || parsedBase.Host == "" || parsedBase.User != nil || parsedBase.RawQuery != "" || parsedBase.Fragment != "" ||
@@ -66,7 +65,6 @@ func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream, application/json")
-	req.Header.Set("X-Dot-Bridge-Token", bridgeToken)
 	req.Header.Set("X-Sub2API-Upstream-Token", token)
 	req.Header.Set("X-Sub2API-OpenAI-Account-ID", account.GetChatGPTAccountID())
 	req.Header.Set("X-Sub2API-OpenAI-FedRAMP", strconv.FormatBool(account.IsChatGPTAccountFedRAMP()))

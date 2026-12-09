@@ -13,21 +13,13 @@ docker build -t sub2api:dot-cloud .
 cd deploy
 ```
 
-Set `SUB2API_IMAGE=sub2api:dot-cloud` in `deploy/.env`. From `deploy`, initialize the shared token before the first start. This command keeps an existing token and saves a newly generated token without printing it.
-
-```sh
-if ! grep -Eq '^[[:space:]]*(export[[:space:]]+)?DOT_BRIDGE_INTERNAL_TOKEN[[:space:]]*=[[:space:]]*[^[:space:]#]' .env; then
-  (umask 077; token=$(openssl rand -hex 32) && printf '\nDOT_BRIDGE_INTERNAL_TOKEN=%s\n' "$token" >> .env) || exit 1
-fi
-```
-
-Compose passes the token to both containers so that the bridge can authenticate requests from Sub2API. The internal bridge address is `http://dot-bridge:14326`.
+Set `SUB2API_IMAGE=sub2api:dot-cloud` in `deploy/.env` and start the `dot-bridge` profile. The bridge is available to Sub2API at `http://dot-bridge:14326` on its dedicated Docker network. Each request uses the selected account’s OpenAI OAuth access token.
 
 ```sh
 docker compose -f docker-compose.local.yml --profile dot-bridge up -d --build
 ```
 
-For named volumes, use `docker-compose.yml`. Both files connect the sidecar to the Sub2API network without publishing a host port. For an independently deployed sidecar, set `GATEWAY_OPENAI_DOT_BRIDGE_URL` and `GATEWAY_OPENAI_DOT_BRIDGE_TOKEN` on the Sub2API server and `DOT_BRIDGE_INTERNAL_TOKEN` to the matching value on the sidecar. Use a private network or TLS for that hop because it carries OAuth credentials.
+For named volumes, use `docker-compose.yml`. Both Compose files keep the bridge port unpublished. If you deploy the bridge separately, set `GATEWAY_OPENAI_DOT_BRIDGE_URL` on Sub2API and restrict the bridge listener to Sub2API’s private network. Use TLS between hosts because the requests carry OAuth credentials.
 
 ## Verify the bridge
 

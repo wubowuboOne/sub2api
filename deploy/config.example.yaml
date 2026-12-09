@@ -477,8 +477,6 @@ gateway:
   # requests skip this retired fallback and keep their selected model.
   # Private Dot Cloud sidecar. Leave empty to keep account-level Dot routing unavailable.
   openai_dot_bridge_url: ""
-  # Must match DOT_BRIDGE_INTERNAL_TOKEN in the dot-bridge sidecar.
-  openai_dot_bridge_token: ""
   openai_compact_model: "gpt-5.5"
   # ChatGPT OAuth x-codex-turn-state ticket: harvest a 292-length header via a
   # dedicated HTTP(S)/SOCKS proxy, store it for ttl_seconds (default 3600), then inject

@@ -1,5 +1,4 @@
 import { createServer } from "node:http"
-import { timingSafeEqual } from "node:crypto"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import { HttpsProxyAgent } from "https-proxy-agent"
@@ -12,13 +11,8 @@ import { classifyProtocolError, executeProtocolRequest, parseResponsesRequest } 
 
 const host = process.env.HOST || "0.0.0.0"
 const port = Number(process.env.PORT || 14326)
-const bridgeToken = String(process.env.DOT_BRIDGE_INTERNAL_TOKEN || "")
 const maxBodyBytes = 32 * 1024 * 1024
 const sessionManager = new AeonChildSessionManager()
-
-if (bridgeToken.length < 32) {
-  throw new Error("DOT_BRIDGE_INTERNAL_TOKEN must contain at least 32 characters")
-}
 
 function sendJSON(res, status, value) {
   const payload = Buffer.from(JSON.stringify(value))
@@ -28,12 +22,6 @@ function sendJSON(res, status, value) {
     "cache-control": "no-store",
   })
   res.end(payload)
-}
-
-function isAuthorized(req) {
-  const provided = Buffer.from(String(req.headers["x-dot-bridge-token"] || ""))
-  const expected = Buffer.from(bridgeToken)
-  return provided.length === expected.length && timingSafeEqual(provided, expected)
 }
 
 function readBody(req) {
@@ -96,9 +84,6 @@ const server = createServer(async (req, res) => {
   }
   if (req.method !== "POST" || pathname !== "/internal/v1/responses") {
     return sendJSON(res, 404, { error: { message: "Not found", type: "not_found" } })
-  }
-  if (!isAuthorized(req)) {
-    return sendJSON(res, 403, { error: { message: "Invalid Dot bridge service credential", type: "permission_error" } })
   }
 
   const accessToken = String(req.headers["x-sub2api-upstream-token"] || "").trim()

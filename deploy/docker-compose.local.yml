@@ -174,7 +174,6 @@ services:
       # Gateway values come from Compose .env or the shell.
       # Fallbacks mirror Sub2API backend defaults so omitted values preserve behavior.
       - GATEWAY_OPENAI_DOT_BRIDGE_URL=http://dot-bridge:14326
-      - GATEWAY_OPENAI_DOT_BRIDGE_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
       - GATEWAY_FORCE_CODEX_CLI=${GATEWAY_FORCE_CODEX_CLI:-false}
       - GATEWAY_OPENAI_COMPACT_MODEL=${GATEWAY_OPENAI_COMPACT_MODEL:-gpt-5.5}
       - GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING=${GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING:-false}
@@ -230,6 +229,7 @@ services:
         condition: service_healthy
     networks:
       - sub2api-network
+      - dot-bridge-network
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "5", "-O", "/dev/null", "http://localhost:8080/health"]
       interval: 30s
@@ -255,11 +255,10 @@ services:
     tmpfs:
       - /tmp
     environment:
-      - DOT_BRIDGE_INTERNAL_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
       - HOST=0.0.0.0
       - PORT=14326
     networks:
-      - sub2api-network
+      - dot-bridge-network
 
   # PostgreSQL Database
   # ===========================================================================
@@ -334,4 +333,6 @@ services:
 # =============================================================================
 networks:
   sub2api-network:
+    driver: bridge
+  dot-bridge-network:
     driver: bridge

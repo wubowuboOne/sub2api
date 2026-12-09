@@ -173,7 +173,6 @@ services:
       - GATEWAY_FORCE_CODEX_CLI=${GATEWAY_FORCE_CODEX_CLI:-false}
       - GATEWAY_OPENAI_COMPACT_MODEL=${GATEWAY_OPENAI_COMPACT_MODEL:-gpt-5.5}
       - GATEWAY_OPENAI_DOT_BRIDGE_URL=http://dot-bridge:14326
-      - GATEWAY_OPENAI_DOT_BRIDGE_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
       - GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING=${GATEWAY_DISABLE_ENCRYPTED_AGENT_OWNER_BINDING:-false}
       - GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=${GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE:-false}
       - SUB2API_IMAGES_MAIN_MODEL=${SUB2API_IMAGES_MAIN_MODEL:-gpt-5.6-luna}
@@ -227,6 +226,7 @@ services:
         condition: service_healthy
     networks:
       - sub2api-network
+      - dot-bridge-network
     healthcheck:
       test:
         [
@@ -264,11 +264,10 @@ services:
     tmpfs:
       - /tmp
     environment:
-      - DOT_BRIDGE_INTERNAL_TOKEN=${DOT_BRIDGE_INTERNAL_TOKEN:-}
       - HOST=0.0.0.0
       - PORT=14326
     networks:
-      - sub2api-network
+      - dot-bridge-network
 
   # PostgreSQL Database
   # ===========================================================================
@@ -369,4 +368,6 @@ volumes:
 # =============================================================================
 networks:
   sub2api-network:
+    driver: bridge
+  dot-bridge-network:
     driver: bridge
