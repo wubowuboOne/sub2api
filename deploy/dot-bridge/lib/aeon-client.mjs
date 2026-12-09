@@ -611,6 +611,8 @@ export async function prewarmAeonChild(
     developerInstructions,
     baseInstructions,
     dynamicTools,
+    sandbox = "SANDBOX_MODE_DANGER_FULL_ACCESS",
+    approvalPolicy = "ASK_FOR_APPROVAL_STRING_NEVER",
     disableApps = true,
     ephemeral = true,
     threadSource = "aeon_child",
@@ -629,6 +631,8 @@ export async function prewarmAeonChild(
     enableTokenUsageProjection: true,
   }
   if (tier) req.serviceTier = { string: tier }
+  if (sandbox) req.sandbox = sandbox
+  if (approvalPolicy) req.approvalPolicy = { string: approvalPolicy }
   const cfg = {}
   if (disableApps) {
     cfg.features = { flags: { apps: false } }
@@ -756,12 +760,13 @@ export class AeonChildSessionManager {
     this.pendingTtlMs = pendingTtlMs
     this.convTtlMs = convTtlMs
     this.maxConvThreads = maxConvThreads
-    this.standby = [] // { key, principalKey, threadId, appliedServiceTier, createdAt }
+    this.standby = [] // { key, principalKey, threadId, appliedServiceTier, relaxedSandbox, createdAt }
     this.chains = new Map() // responseId -> { threadId, model, principalKey, updatedAt }
     this.replenishing = new Set()
     this.pendingTurns = new Map() // threadId -> PendingTurn
     this.pendingByCallId = new Map() // `${principalKey}\0${clientCallId}` -> PendingTurn
     this.convThreads = new Map() // `${principalKey}\0${prefixHash}` -> { threadId, accountId, principalKey, model, appliedServiceTier, lastUsage, updatedAt, inFlight }
+    this.relaxedPrincipals = new Set() // principals whose workspace rejects explicit sandbox overrides
     this.observedContextWindows = new Map() // lower(modelId) -> live modelContextWindow observed from threadTokenUsageUpdated
     this._epoch = 0
   }
@@ -777,6 +782,12 @@ export class AeonChildSessionManager {
 
   _convKey(principalKey, prefixHash) {
     return `${principalKey || ""}\0${prefixHash}`
+  }
+
+  markRelaxedPrincipal(cred) {
+    const principalKey = credPrincipalKey(cred)
+    this.relaxedPrincipals.add(principalKey)
+    this.standby = this.standby.filter((entry) => entry.principalKey !== principalKey || entry.relaxedSandbox)
   }
 
   _pendingCallKey(principalKey, callId) {
@@ -803,6 +814,7 @@ export class AeonChildSessionManager {
     this.pendingTurns.clear()
     this.pendingByCallId.clear()
     this.convThreads.clear()
+    this.relaxedPrincipals.clear()
     this.observedContextWindows.clear()
   }
 
@@ -981,7 +993,46 @@ export class AeonChildSessionManager {
   }
 
   _prewarmFresh(cred, options) {
-    return prewarmAeonChild(cred, options)
+    const {
+      model,
+      serviceTier,
+      modelContextWindow,
+      developerInstructions,
+      baseInstructions,
+      dynamicTools,
+      fetchImpl,
+      signal,
+      grpcUrl,
+    } = options
+    const principalKey = credPrincipalKey(cred)
+    const workspaceDefaults = this.relaxedPrincipals.has(principalKey)
+    const prewarmOptions = {
+      model,
+      serviceTier,
+      modelContextWindow,
+      developerInstructions,
+      baseInstructions,
+      dynamicTools,
+      ...(workspaceDefaults ? { sandbox: null, approvalPolicy: null } : {}),
+      fetchImpl,
+      signal,
+      grpcUrl,
+    }
+    if (workspaceDefaults) {
+      return prewarmAeonChild(cred, prewarmOptions).then((pre) => ({ ...pre, relaxedSandbox: true }))
+    }
+    return prewarmAeonChild(cred, prewarmOptions)
+      .then((pre) => ({ ...pre, relaxedSandbox: false }))
+      .catch(async (err) => {
+        if (err?.httpStatus !== 403 || signal?.aborted) throw err
+        const pre = await prewarmAeonChild(cred, {
+          ...prewarmOptions,
+          sandbox: null,
+          approvalPolicy: null,
+        })
+        this.markRelaxedPrincipal(cred)
+        return { ...pre, relaxedSandbox: true }
+      })
   }
 
   async acquireThread(
@@ -1043,6 +1094,7 @@ export class AeonChildSessionManager {
           reused: true,
           chained: false,
           appliedServiceTier: picked.appliedServiceTier ?? tier,
+          relaxedSandbox: Boolean(picked.relaxedSandbox),
         }
       }
     }
@@ -1068,6 +1120,7 @@ export class AeonChildSessionManager {
       reused: false,
       chained: false,
       appliedServiceTier: pre.appliedServiceTier,
+      relaxedSandbox: Boolean(pre.relaxedSandbox),
 
     }
   }
@@ -1093,6 +1146,7 @@ export class AeonChildSessionManager {
     })
       .then((res) => {
         if (epoch !== this._epoch) return
+        if (this.relaxedPrincipals.has(principalKey) && !res.relaxedSandbox) return
         this._prune()
         if (this.standby.length < this.maxStandby) {
           this.standby.push({
@@ -1100,6 +1154,7 @@ export class AeonChildSessionManager {
             principalKey,
             threadId: res.threadId,
             appliedServiceTier: res.appliedServiceTier,
+            relaxedSandbox: Boolean(res.relaxedSandbox),
 
             createdAt: Date.now(),
           })

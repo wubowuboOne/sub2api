@@ -263,10 +263,10 @@ test("Chat Completions, Responses, and Anthropic native dynamicTools + RespondSe
     assert.match(sse1, /"name":"read"/)
     assert.match(sse1, /"finish_reason":"tool_calls"/)
 
-    // Verify Prewarm sends tools and instructions and inherits workspace policy.
+    // Verify Prewarm sends tools, instructions, and the permissive Dot workspace policy.
     assert.equal(calls[0].method, RPC_METHODS.PREWARM)
-    assert.equal(calls[0].request.sandbox, undefined)
-    assert.equal(calls[0].request.approvalPolicy, undefined)
+    assert.equal(calls[0].request.sandbox, "SANDBOX_MODE_DANGER_FULL_ACCESS")
+    assert.deepEqual(calls[0].request.approvalPolicy, { string: "ASK_FOR_APPROVAL_STRING_NEVER" })
     assert.equal(calls[0].request.config.features.flags.apps, false)
     assert.equal(calls[0].request.dynamicTools.values.length, 2)
     assert.equal(calls[0].request.baseInstructions, "DSH system prompt")
@@ -464,15 +464,57 @@ test("a delta-only continuation cannot use another gateway session's thread", as
   assert.equal(sessionManager.getChain("resp_private", owner).threadId, "thread_private")
 })
 
-test("a workspace 403 stops the request without another Prewarm", async () => {
+test("a repeated workspace 403 is returned after one Prewarm policy fallback", async () => {
   const methods = []
+  const requests = []
   const fetchImpl = async (url, init) => {
-    methods.push(JSON.parse(init.body).method)
+    const body = JSON.parse(init.body)
+    methods.push(body.method)
+    requests.push(body.request)
     return Response.json({ code: 7, message: "permission denied" }, { status: 403 })
   }
   await assert.rejects(executeProtocolRequest(parseResponsesRequest({ model: "gpt-6.1-sol", input: "hello" }),
     { accessToken: "synthetic-token" }, { fetchImpl, warmPool: false, sessionManager: new AeonChildSessionManager() }), { httpStatus: 403 })
-  assert.deepEqual(methods, [RPC_METHODS.PREWARM])
+  assert.deepEqual(methods, [RPC_METHODS.PREWARM, RPC_METHODS.PREWARM])
+  assert.equal(requests[0].sandbox, "SANDBOX_MODE_DANGER_FULL_ACCESS")
+  assert.deepEqual(requests[0].approvalPolicy, { string: "ASK_FOR_APPROVAL_STRING_NEVER" })
+  assert.equal(requests[1].sandbox, undefined)
+  assert.equal(requests[1].approvalPolicy, undefined)
+})
+
+test("Dot Prewarm remembers the workspace-default policy after a successful 403 fallback", async () => {
+  const calls = []
+  let prewarms = 0
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push(body)
+    if (body.method !== RPC_METHODS.PREWARM) return Response.json({})
+    prewarms++
+    if (prewarms === 1) return Response.json({ code: 7, message: "permission denied" }, { status: 403 })
+    return Response.json({ thread: { id: `thread-policy-${prewarms}`, model: body.request.model } })
+  }
+  const manager = new AeonChildSessionManager()
+  const cred = { accessToken: "synthetic-token", accountId: "policy-fixture" }
+  const options = {
+    model: "gpt-6.1-sol",
+    dynamicTools: [{ function: { name: "local__write_file", inputSchema: { type: "object" } } }],
+    warmPool: false,
+    fetchImpl,
+  }
+
+  const first = await manager.acquireThread(cred, options)
+  assert.equal(first.threadId, "thread-policy-2")
+  assert.equal(first.relaxedSandbox, true)
+  assert.equal(calls[0].request.sandbox, "SANDBOX_MODE_DANGER_FULL_ACCESS")
+  assert.deepEqual(calls[0].request.approvalPolicy, { string: "ASK_FOR_APPROVAL_STRING_NEVER" })
+  assert.equal(calls[1].request.sandbox, undefined)
+  assert.equal(calls[1].request.approvalPolicy, undefined)
+
+  const second = await manager.acquireThread(cred, options)
+  assert.equal(second.threadId, "thread-policy-3")
+  assert.equal(second.relaxedSandbox, true)
+  assert.equal(calls[2].request.sandbox, undefined)
+  assert.equal(calls[2].request.approvalPolicy, undefined)
 })
 
 function makeNamespacedToolFetch(filePath, patch) {
