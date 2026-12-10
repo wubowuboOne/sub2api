@@ -14,6 +14,10 @@ export function encodeDotSummary(summary) {
   return PREFIX + Buffer.from(summary, "utf8").toString("base64url")
 }
 
+export function isCompactionItem(item) {
+  return item?.type === "compaction" || item?.type === "compaction_summary"
+}
+
 export function readCompactionSummary(item) {
   const opaque = item?.encrypted_content
   if (typeof opaque === "string" && opaque.startsWith(PREFIX)) {
@@ -28,24 +32,34 @@ export function readCompactionSummary(item) {
     }
     return text
   }
-  const visible = item?.summary ?? item?.content ?? item?.text
-  if (typeof visible === "string" && visible.trim()) return visible.trim()
-  if (Array.isArray(visible)) {
-    const text = visible.map(p => typeof p === "string" ? p : p?.text || "").join("\n").trim()
-    if (text) return text
+  // An empty summary array (or a non-text block) must not mask readable content/text.
+  for (const field of [item?.summary, item?.content, item?.text]) {
+    const lines = []
+    let size = 0
+    for (const part of Array.isArray(field) ? field : [field]) {
+      const text = typeof part === "string" ? part : part?.text
+      if (typeof text !== "string" || !text.trim()) continue
+      size += Buffer.byteLength(text, "utf8") + (lines.length ? 1 : 0)
+      if (size > MAX_SUMMARY_BYTES) throw compactInputError("Readable compaction summary exceeds 256 KiB")
+      lines.push(text)
+    }
+    if (lines.length) return lines.join("\n").trim()
   }
-  // Never silently drop foreign encrypted-only memory and pretend context survived.
-  throw compactInputError("This compaction item has no readable Dot summary; provide full history or compact it using this Dot bridge")
+  // Do not drop the only history or feed another provider's ciphertext to the model.
+  const recovery = typeof opaque === "string" && opaque.trim()
+    ? "resume with the provider that created it or resend full history without this item"
+    : "resend the completed compaction item or the full history without this empty item"
+  throw compactInputError("This compaction item has no readable Dot summary; " + recovery)
 }
 
 export function restoreDotCompactionInput(input) {
   if (!Array.isArray(input)) return input
   return input.map(item => {
-    if (item?.type === "compaction") {
+    if (isCompactionItem(item)) {
       return { role: "assistant", content: [{ type: "output_text", text: "<conversation_summary>\n" + readCompactionSummary(item) + "\n</conversation_summary>" }] }
     }
     if (Array.isArray(item?.content)) {
-      return { ...item, content: item.content.map(part => part?.type === "compaction"
+      return { ...item, content: item.content.map(part => isCompactionItem(part)
         ? { type: item.role === "assistant" ? "output_text" : "input_text", text: readCompactionSummary(part) }
         : part) }
     }

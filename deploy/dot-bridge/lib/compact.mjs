@@ -63,7 +63,7 @@ export async function executeCompactRequest(body, cred, options = {}, defaults =
     .flatMap(item => item.content || []).filter(part => part.type === "output_text")
     .map(part => part.text || "").join("\n").trim()
   if (!summary) return failure("The compaction model returned an empty summary")
-  const item = { type: "compaction", id: "cmp_" + crypto.randomBytes(12).toString("hex"), encrypted_content: encodeDotSummary(summary) }
+  const item = { type: "compaction", id: "cmp_" + crypto.randomBytes(12).toString("hex"), status: "completed", encrypted_content: encodeDotSummary(summary) }
   const payload = {
     id: "resp_compact_" + crypto.randomBytes(12).toString("hex"),
     object: nativeV2 ? "response" : "response.compaction",
@@ -75,13 +75,16 @@ export async function executeCompactRequest(body, cred, options = {}, defaults =
     usage: reply.usage,
   }
   if (!nativeV2 || body.stream !== true) return Response.json(payload)
-  let seq = 0
+  // Compaction is buffered: the complete portable summary already exists at "added".
+  // Keep it in every item frame, as in Sub2API's Go compact stream bridge.
+  const progress = { ...payload, status: "in_progress", output: [] }
   const events = [
-    { type: "response.created", response: { ...payload, status: "in_progress", output: [] } },
-    { type: "response.output_item.added", output_index: 0, item: { ...item, encrypted_content: "" } },
+    { type: "response.created", response: progress },
+    { type: "response.in_progress", response: progress },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress" } },
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: payload },
-  ].map(event => ({ ...event, sequence_number: seq++ }))
+  ].map((event, sequence_number) => ({ ...event, sequence_number }))
   return new Response(events.map(event => "event: " + event.type + "\ndata: " + JSON.stringify(event) + "\n\n").join(""), {
     headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" },
   })

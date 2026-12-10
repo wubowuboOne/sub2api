@@ -53,12 +53,45 @@ test("native v2 trigger emits one compact item in JSON and valid SSE lifecycle",
     assert.equal(result.status, 200)
     assert.equal(result.prewarmTier, "ultrafast")
     assert.equal(result.messageEffort, "low")
-    const completed = stream
-      ? result.output.split("\n\n").map(chunk => chunk.split("\n").find(l => l.startsWith("data: "))).filter(Boolean).map(l => JSON.parse(l.slice(6))).find(e => e.type === "response.completed").response
-      : JSON.parse(result.output)
+    const events = stream ? result.output.trimEnd().split("\n\n").map(frame => {
+      const [header, data] = frame.split("\n")
+      const event = JSON.parse(data.slice("data: ".length))
+      assert.equal(header, "event: " + event.type)
+      return event
+    }) : []
+    const completed = stream ? events.at(-1).response : JSON.parse(result.output)
     assert.equal(completed.object, "response")
+    assert.equal(completed.status, "completed")
+    assert.equal(completed.output.length, 1)
     assert.equal(readCompactionSummary(completed.output[0]), summary)
-    if (stream) assert.ok(result.output.includes("event: response.output_item.done"))
+    if (!stream) continue
+
+    assert.deepEqual(events.map(e => e.type), [
+      "response.created", "response.in_progress", "response.output_item.added", "response.output_item.done", "response.completed",
+    ])
+    assert.deepEqual(events.map(e => e.sequence_number), [0, 1, 2, 3, 4])
+    for (const e of events.slice(0, 2)) {
+      assert.equal(e.response.id, completed.id)
+      assert.equal(e.response.status, "in_progress")
+      assert.deepEqual(e.response.output, [])
+    }
+    const [, , added, done] = events
+    assert.equal(added.output_index, 0)
+    assert.equal(done.output_index, 0)
+    assert.equal(done.item.status, "completed")
+    assert.deepEqual(done.item, completed.output[0])
+    assert.deepEqual(added.item, { ...done.item, status: "in_progress" })
+    // A consumer may retain the first announced item and only the portable wire fields.
+    const { id, type, encrypted_content } = added.item
+    const replay = await probe(server, { model: body.model, stream: true, input: [
+      { id, type, encrypted_content }, { role: "user", content: "REPLAY_NEXT" },
+    ] })
+    assert.equal(replay.status, 200)
+    const sent = JSON.stringify(replay.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+    assert.ok(sent.includes(summary) && sent.includes("REPLAY_NEXT"))
+    assert.ok(!sent.includes(encrypted_content))
+    assert.match(replay.output, /"type":"message"/)
+    assert.doesNotMatch(replay.output, /"type":"compaction"/)
   }
 })
 
@@ -67,6 +100,42 @@ test("recompaction decodes prior opaque summary instead of forgetting it", async
   assert.equal(result.status, 200)
   const sent = JSON.stringify(result.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
   assert.ok(sent.includes("PRIOR_MARKER important"))
+})
+
+test("visible compaction history survives both ordinary replay and explicit recompaction", async () => {
+  const visible = [{ type: "summary_text", text: "VISIBLE_CONTEXT" }]
+  const opaque = "opaque-other-provider"
+  for (const item of [
+    { type: "compaction", summary: [], content: visible, encrypted_content: opaque },
+    { type: "compaction_summary", summary: [{ text: {} }], content: "", text: "VISIBLE_CONTEXT", encrypted_content: opaque },
+    { role: "assistant", content: [{ type: "compaction_summary", summary: visible, encrypted_content: opaque }] },
+  ]) {
+    for (const compact of [false, true]) {
+      const input = [item, { role: "user", content: "NEXT_MESSAGE" }]
+      const r = await probe(server, { model: body.model, input }, {}, { path: compact ? path : "/internal/v1/responses", replyText: summary })
+      assert.equal(r.status, 200)
+      assert.equal(JSON.parse(r.output).output[0].type, compact ? "compaction" : "message")
+      const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+      assert.ok(sent.includes("VISIBLE_CONTEXT") && sent.includes("NEXT_MESSAGE"))
+      assert.ok(!sent.includes(opaque) && !sent.includes("[object Object]"))
+    }
+  }
+})
+
+test("empty, foreign-only, malformed and oversized summaries are rejected before a Dot RPC", async () => {
+  for (const item of [
+    { type: "compaction", id: "cmp_empty", encrypted_content: "" },
+    { type: "compaction_summary", encrypted_content: "opaque-other-provider" },
+    { type: "compaction", summary: [{ text: {} }] },
+    { type: "compaction", encrypted_content: "dot-summary-v1:!", summary: "must not hide a corrupt Dot item" },
+    { type: "compaction_summary", content: [{ text: "é".repeat(65536) }, { text: "é".repeat(65536) }] },
+  ]) {
+    for (const suffix of ["", "/compact"]) {
+      const r = await probe(server, { model: body.model, input: [item, ...history] }, {}, { path: "/internal/v1/responses" + suffix })
+      assert.equal(r.status, 400)
+      assert.equal(r.calls.length, 0)
+    }
+  }
 })
 
 test("invalid or oversized history and foreign/malformed compaction fail before upstream", async () => {

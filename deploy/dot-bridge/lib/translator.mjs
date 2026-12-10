@@ -1,4 +1,4 @@
-import { restoreDotCompactionInput, readCompactionSummary } from "./compact-codec.mjs"
+import { isCompactionItem, readCompactionSummary, restoreDotCompactionInput } from "./compact-codec.mjs"
 import crypto from "node:crypto"
 import {
   AEON_CLOUD_BASELINE_TOKENS,
@@ -1149,14 +1149,8 @@ function extractTextAndImages(content) {
     } else if (part.type === "image" && part.source?.type === "base64" && part.source?.data) {
       const mt = part.source.media_type || "image/png"
       images.push({ image: { image: { url: `data:${mt};base64,${part.source.data}` } } })
-    } else if (part.type === "compaction") {
-      const compVal = readCompactionSummary(part)
-      if (typeof compVal === "string" && compVal.trim()) {
-        texts.push(compVal.trim())
-      } else if (Array.isArray(compVal)) {
-        const nested = extractTextAndImages(compVal)
-        if (nested.text.trim()) texts.push(nested.text.trim())
-      }
+    } else if (isCompactionItem(part)) {
+      texts.push(readCompactionSummary(part))
     } else if (part.type === "tool_use") {
       texts.push(`[Tool Call ${part.name || "tool"}]: ${JSON.stringify(part.input ?? {})}`)
     } else if (part.type === "tool_result") {
@@ -1354,20 +1348,6 @@ export function parseResponsesRequest(body, defaults = {}) {
         if (rp) {
           seenNonInstructionTurn = true
           turns.push({ role: "assistant", text: `[Generated Image]: ${rp}`, images: [] })
-        }
-        continue
-      }
-      if (item.type === "compaction") {
-        const compVal = item.summary ?? item.content ?? item.text
-        if (typeof compVal === "string" && compVal.trim()) {
-          seenNonInstructionTurn = true
-          turns.push({ role: "assistant", text: compVal.trim(), images: [] })
-        } else if (Array.isArray(compVal)) {
-          const nested = extractTextAndImages(compVal)
-          if (nested.text.trim()) {
-            seenNonInstructionTurn = true
-            turns.push({ role: "assistant", text: nested.text.trim(), images: [] })
-          }
         }
         continue
       }
