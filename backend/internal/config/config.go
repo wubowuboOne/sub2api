@@ -1275,8 +1275,8 @@ type GatewayConfig struct {
 	// response pointers, authorization and no-replay protections still apply.
 	DisableEncryptedAgentOwnerBinding bool `mapstructure:"disable_encrypted_agent_owner_binding"`
 	// OpenAILegacyCompatibilityMode bypasses the post-v2.20 agent recovery
-	// ownership, immutable projections and no-replay gates. Startup-only; false
-	// retains the current policy. Explicit history rebuild settings are ignored.
+	// ownership, immutable projections and no-replay gates. Default true for
+	// ordinary forwarding; explicit false restores strict recovery policy.
 	OpenAILegacyCompatibilityMode bool                 `mapstructure:"openai_legacy_compatibility_mode"`
 	UpstreamRouting               upstreamroute.Config `mapstructure:"upstream_routing"`
 	// PrismBrowser is the server-managed browser-session adapter for prism.openai.com.
@@ -2472,7 +2472,7 @@ func configureConfigSource(setConfigFile, addConfigPath func(string)) {
 
 func setDefaults() {
 	viper.SetDefault("gateway.disable_encrypted_agent_owner_binding", false)
-	viper.SetDefault("gateway.openai_legacy_compatibility_mode", false)
+	viper.SetDefault("gateway.openai_legacy_compatibility_mode", true)
 	viper.SetDefault("gateway.upstream_routing.enabled", false)
 	viper.SetDefault("runtime.role", RuntimeRoleFull)
 	viper.SetDefault("runtime.node_id", "")

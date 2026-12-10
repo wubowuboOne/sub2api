@@ -127,3 +127,15 @@ Malformed tagged encodings, resource limits, privileged roles, authorization and
 uncertain tool-delivery safeguards remain. A missing checkpoint cannot authorize
 fresh replay of an unavailable previous_response_id; that pointer is preserved.
 No cache-hit token counts are fabricated.
+
+## Historical agent-owner refusals
+
+This branch defaults gateway.openai_legacy_compatibility_mode to true in startup
+configuration and all Compose templates. Normal selection no longer consults the
+strict encrypted-agent recovery ownership records. It does not disable key/user/
+group authorization, model/availability/credit/concurrency checks or real upstream
+errors. Existing explicit false environment/YAML overrides still restore strict
+mode: remove the override or set GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=true and
+recreate the existing deployment containers. No running deployment is changed by
+a Git push alone. Provider-side response pointers remain scoped; compatibility
+cannot recover missing server history or guarantee upstream acceptance.

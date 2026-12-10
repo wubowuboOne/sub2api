@@ -14,9 +14,11 @@ func TestIssue914LegacyCompatibilityConfiguration(t *testing.T) {
 		name, yaml, env string
 		want            bool
 	}{
-		{"default", "", "", false},
+		{"default", "", "", true},
 		{"yaml", "gateway:\n  openai_legacy_compatibility_mode: true\n", "", true},
 		{"env", "", "true", true},
+		{"yaml_strict", "gateway:\n  openai_legacy_compatibility_mode: false\n", "", false},
+		{"env_strict", "", "false", false},
 		{"env_over_yaml", "gateway:\n  openai_legacy_compatibility_mode: true\n", "false", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

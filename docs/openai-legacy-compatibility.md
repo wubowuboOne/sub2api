@@ -1,6 +1,6 @@
 # OpenAI 旧版兼容模式
 
-针对 [#914](https://github.com/ranxi2001/sub2api/issues/914) 中兼容转换与冻结摘要冲突的请求，管理员可以启用 v2.20 风格的普通转发策略。默认关闭，原来的严格策略与 owner-binding opt-out 行为保持不变。本模式只切换新增的 agent 历史恢复机制，不会降级整个应用到 v2.20.0。
+This branch enables v2.20-style ordinary forwarding by default. Historical agent-owner records no longer block ordinary selection. Set gateway.openai_legacy_compatibility_mode explicitly to false to restore strict recovery. This does not downgrade the application or bypass user/key/group authorization.
 
 ```yaml
 gateway:
@@ -26,3 +26,7 @@ gateway:
 ## 验证范围
 
 回归使用虚构输入与本机 mock 上游，检查 HTTP/WS 实际发送、兼容改写、连续回合、账号池选择、上游错误和用量回执。mock 完成只证明网关行为，不等同于真实供应商接受密文或原客户端任务恢复。上线前需另行固定发布产物并按部署流程验收。
+
+## Existing deployment overrides
+
+The startup and all four Compose defaults are now true. A saved false in .env or YAML overrides the default and keeps strict recovery enabled. Remove it or set GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=true, then recreate every traffic-serving container. Pulling code, replacing an image or restarting an unchanged container does not replace its environment. No production configuration or Redis record is modified automatically.

@@ -333,10 +333,10 @@ gateway:
   # 默认严格；true 不保证密文兼容，不解除权限/额度/并发和交付安全检查。
   # 所有节点统一配置、排空旧 WS 后重启；详见 docs/encrypted-agent-owner-policy.md。
   disable_encrypted_agent_owner_binding: false
-  # Opt-in v2.20-style forwarding without the newer agent recovery integrity gates.
+  # Default ordinary forwarding without the newer agent recovery ownership gates.
   # Takes precedence over owner opt-out, 400/409 history rebuild and lossy restart.
   # See docs/openai-legacy-compatibility.md; restart all traffic-serving nodes together.
-  openai_legacy_compatibility_mode: false
+  openai_legacy_compatibility_mode: true
   # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
   # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
   # Errors/Ops and bounded request failover remain; HTTP 401/403/429, quota/model limits,
