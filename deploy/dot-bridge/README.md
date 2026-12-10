@@ -64,3 +64,17 @@ text directly in the wire field. Its own complete `<summary>` document with
 the numbered “Primary Request and Intent” and “Key Technical Concepts” headers
 is recognized as readable without another copy. This does not apply to bare
 unmarked prose or provider encryption.
+
+## HTTP response-ID continuation
+
+An enabled Dot OAuth account can continue an HTTP /v1/responses request using
+previous_response_id while its embedded worker still has that exact scoped
+response-to-thread chain. The gateway keeps response ownership, group/user
+authorization and account availability checks; native (non-Dot) OAuth does not
+gain this capability. No account busy flag or native fallback is required.
+
+The worker's chains and pending tool state are memory-only. After a restart,
+an unknown/expired response ID with only new input returns
+previous_response_not_found; resend the complete original history without the
+pointer, after checking that earlier tool-result delivery has finished. A new
+user question alone is not evidence that old history has been recovered.

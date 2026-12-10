@@ -31,10 +31,10 @@ func (s *defaultOpenAIAccountScheduler) checkOpenAIAgentRecoveryCooldown(ctx con
 	if err != nil || account == nil {
 		return openAIAgentRecoveryError("owner_unavailable")
 	}
-	// HTTP continuation requires an API-key owner even when its authorization
-	// anchors exist. A quota reset cannot make OAuth previous_response_id valid.
-	// Check before retaining any evidence; WS OAuth continuation remains valid.
-	if recovery.userID > 0 && req.PreviousResponseID != "" && !account.IsOpenAIApiKey() {
+	// Native OAuth HTTP does not support response pointers, but the embedded
+	// Dot worker owns scoped HTTP chains for enabled OAuth accounts. Keep the
+	// producer/authorization checks; a cooldown does not change that capability.
+	if recovery.userID > 0 && req.PreviousResponseID != "" && !account.IsOpenAIApiKey() && !account.IsOpenAIDotBridgeEnabled() {
 		return openAIAgentRecoveryError("http_previous_response_unsupported")
 	}
 	now := time.Now()

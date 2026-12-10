@@ -379,7 +379,9 @@ func (s *OpenAIGatewayService) checkOpenAIAgentRecoveryAccount(ctx context.Conte
 		if owner <= 0 || account == nil || owner != account.ID {
 			return openAIAgentRecoveryError("owner_unavailable")
 		}
-		if request.httpResponsePointer && !account.IsOpenAIApiKey() {
+		// Dot maintains its own credential/session-scoped HTTP response chain.
+		// Native OAuth still cannot use HTTP previous_response_id.
+		if request.httpResponsePointer && !account.IsOpenAIApiKey() && !account.IsOpenAIDotBridgeEnabled() {
 			return openAIAgentRecoveryError("http_previous_response_unsupported")
 		}
 	}
