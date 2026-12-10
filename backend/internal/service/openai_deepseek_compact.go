@@ -66,9 +66,14 @@ func compactSummaryTextFromResponses(output []apicompat.ResponsesOutput) string 
 
 // buildDeepSeekCompactResponse replaces a normal Responses output with a single
 // remote-compaction item carrying the summary. DeepSeek has no encrypted
-// reasoning, so the item carries only the visible summary (summary-only
-// compaction is accepted by Codex; encrypted_content stays absent).
+// reasoning state. Tag the visible summary so a projected checkpoint is
+// distinguishable from genuine provider ciphertext, without any server cache.
 func buildDeepSeekCompactResponse(resp *apicompat.ResponsesResponse, summary string) *apicompat.ResponsesResponse {
+	summary = strings.TrimSpace(summary)
+	portable, ok := encodeLocalCompact(summary, "")
+	if !ok {
+		return nil
+	}
 	out := *resp
 	out.Status = "completed"
 	out.Output = []apicompat.ResponsesOutput{{
@@ -79,10 +84,10 @@ func buildDeepSeekCompactResponse(resp *apicompat.ResponsesResponse, summary str
 		// when the wire object carries encrypted_content. DeepSeek has no
 		// encrypted reasoning channel, so retain the visible summary as the
 		// opaque compaction payload accepted by the client.
-		EncryptedContent: strings.TrimSpace(summary),
+		EncryptedContent: portable,
 		Summary: []apicompat.ResponsesSummary{{
 			Type: "summary_text",
-			Text: strings.TrimSpace(summary),
+			Text: summary,
 		}},
 	}}
 	return &out

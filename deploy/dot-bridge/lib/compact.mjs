@@ -63,7 +63,11 @@ export async function executeCompactRequest(body, cred, options = {}, defaults =
     .flatMap(item => item.content || []).filter(part => part.type === "output_text")
     .map(part => part.text || "").join("\n").trim()
   if (!summary) return failure("The compaction model returned an empty summary")
-  const item = { type: "compaction", id: "cmp_" + crypto.randomBytes(12).toString("hex"), status: "completed", encrypted_content: encodeDotSummary(summary) }
+  // Keep both client projections usable. This is the same public handoff, not reasoning.
+  const item = {
+    type: "compaction", id: "cmp_" + crypto.randomBytes(12).toString("hex"), status: "completed",
+    encrypted_content: encodeDotSummary(summary), summary: [{ type: "summary_text", text: summary }],
+  }
   const payload = {
     id: "resp_compact_" + crypto.randomBytes(12).toString("hex"),
     object: nativeV2 ? "response" : "response.compaction",

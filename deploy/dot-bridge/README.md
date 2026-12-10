@@ -27,3 +27,40 @@ Seeing `/v1/responses` in the gateway log does not by itself indicate a routing 
 If an older client saved only an empty item, use the completed item from that turn or resend the original history without the empty item. If another provider created the item, Dot can use a readable `summary`, `content`, or `text`; with ciphertext alone, continue with the original provider or provide full history. Retrying the opaque item on `/compact` will not recover missing text.
 
 This is lossy, model-generated text summarization, NOT native OpenAI encrypted reasoning compaction. The encrypted_content wire field carries a provider-specific dot-summary-v1 portable summary encoding (base64url, NOT encryption). It can be replayed through this bridge after restart without a cache; it is not portable to official OpenAI or other providers. Treat it as sensitive conversation data. Foreign opaque compaction without readable summary is rejected, never silently dropped. Requests over 500000 serialized UTF-8 history bytes are rejected instead of silently truncated. Images/audio are not interpreted by this text summary. Recheck critical facts after compaction.
+
+## Reading a projected Sub2API checkpoint
+
+No busy/overload flag, second account, or native fallback is needed. A selected
+Dot OAuth account dispatches to the embedded HTTP worker directly. Dot checkpoints
+use `dot-summary-v1:`. Locally synthesized DeepSeek and Grok checkpoints with a
+bounded visible summary use `sub2api-compact-v1:` in this build: the bytes before
+the first dot after the prefix are the base64url summary; bytes after it are
+optional original Grok state. Like the existing Dot encoding this is **not
+encryption**. Treat the whole value as private conversation data. This form
+survives a client retaining only `type` and `encrypted_content`; after a worker
+restart it needs no lookup. Dot uses the readable history only. When replaying
+on Grok, Sub2API restores the native state instead of sending the wrapper to xAI.
+
+Deploy the gateway and bundled worker from the same revision. Native provider
+items are not rewritten at issuance. An older item with readable `summary`,
+`content` or `text` can still be used as-is. If only an unmarked native token
+survives, a newer gateway cannot manufacture its missing text: resume via its
+original provider/protocol or resend the full history. A Grok result with no
+portable summary stays native. Do not paste tokens into logs or bug reports;
+the endpoint, serving account ID, presence of the two known prefixes (yes/no),
+and presence of readable fields are sufficient first diagnostics.
+
+An embedded Dot compact result also returns the same public handoff in
+`summary[].text`; clients may keep either this field or `encrypted_content`.
+If a legacy client sends both a partial checkpoint and its complete copy
+in one request, the worker can recover the partial copy using the exact
+original provider value. For an empty lifecycle placeholder it requires a
+unique completed copy with the same ID. Distinct checkpoints are not
+interchangeable, and conflicting copies are not guessed. This lookup is
+per request, does not retain chat data, and never changes the selected account.
+
+The older DeepSeek adapter sometimes placed the *literal* model-generated
+text directly in the wire field. Its own complete `<summary>` document with
+the numbered “Primary Request and Intent” and “Key Technical Concepts” headers
+is recognized as readable without another copy. This does not apply to bare
+unmarked prose or provider encryption.

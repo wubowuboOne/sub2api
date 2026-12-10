@@ -268,6 +268,11 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 			zap.Int("summary_len", len(summary)),
 		)
 		compactResp := buildDeepSeekCompactResponse(responsesResp, summary)
+		if compactResp == nil {
+			const message = "Upstream compaction did not provide a usable summary; keep the original history"
+			writeOpenAIResponsesFallbackError(c, http.StatusBadGateway, "upstream_error", message)
+			return nil, fmt.Errorf("unusable upstream compaction summary")
+		}
 		encoded, err := json.Marshal(compactResp)
 		if err != nil {
 			return nil, fmt.Errorf("marshal deepseek compact response: %w", err)

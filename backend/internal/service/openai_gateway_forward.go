@@ -335,6 +335,21 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			extractOpenAIReasoningEffortFromBody(body, view.Model), view.Stream, startTime)
 	}
 
+	// Admission above inspects the original input, including opaque context.
+	// Dot has already dispatched and Grok has its own decoder; ordinary HTTP Responses
+	// adapters must see readable assistant history, never another provider's state.
+	if !account.IsGrok() {
+		readable, changed, compactErr := expandLocalCompactions(body, false)
+		if compactErr != nil {
+			return nil, rejectGatewayRequest(c, writeResponsesError, compactErr.Error(), compactErr)
+		}
+		if changed {
+			if openAIAgentRecoveryBound(ctx) || OpenAIAgentRecoveryNoReplay(ctx) {
+				return nil, rejectGatewayRequest(c, writeResponsesError, "Cannot translate a checkpoint in byte-bound history", errInvalidGatewayRequest)
+			}
+			body = readable
+		}
+	}
 	normalizedBody, normalized, err := normalizeOpenAICodexCompactReasoningEffortForAccount(c, account, body)
 	if err != nil {
 		return nil, err

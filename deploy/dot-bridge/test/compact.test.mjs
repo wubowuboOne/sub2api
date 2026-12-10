@@ -171,3 +171,102 @@ test("codec rejects malformed tokens; visible foreign summaries are still readab
   parseResponsesRequest(body)
   assert.equal(JSON.stringify(body), original)
 })
+test("Sub2API projected compact items carry visible context, never provider ciphertext", async () => {
+  const observed = "项目代号: 青松\nuse call_11"
+  const head = Buffer.from(observed, "utf8").toString("base64url")
+  for (const state of ["", "opaque.xai.part.two"]) {
+    const item = { type: "compaction", encrypted_content: "sub2api-compact-v1:" + head + "." + state }
+    for (const useCompact of [false, true]) {
+      const r = await probe(server, { model: body.model, input: [item, { role: "user", content: "NEXT_893" }] }, {},
+        { path: useCompact ? path : "/internal/v1/responses", replyText: summary })
+      assert.equal(r.status, 200)
+      const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+      assert.ok(sent.includes("项目代号: 青松") && sent.includes("call_11") && sent.includes("NEXT_893"))
+      assert.ok(!sent.includes("sub2api-compact-v1:") && !sent.includes("opaque.xai"))
+    }
+  }
+  // Fail closed even if a damaged, recognized carrier has a plausible fallback.
+  for (const raw of [head, "_w.", "YR.", "YQ==.", head + "." + "s".repeat(1024 * 1024 + 1)]) {
+    assert.throws(() => readCompactionSummary({ encrypted_content: "sub2api-compact-v1:" + raw, summary: "not a repair" }), /Invalid Sub2API/)
+  }
+})
+
+test("framing whitespace is harmless, and distinct readable parts all survive", () => {
+  const payload = encodeDotSummary("fact A")
+  assert.equal(readCompactionSummary({ encrypted_content: " \t" + payload + "\r\n", summary: [{ text: "fact A" }],
+    content: [{ type: "output_text", text: "fact B" }, { type: "output_text", text: "fact B" }], text: "fact C" }),
+    "fact A\nfact B\nfact B\nfact C")
+  assert.throws(() => readCompactionSummary({ encrypted_content: "  dot-summary-v1:!" }), /Invalid Dot/)
+  assert.throws(() => readCompactionSummary({ summary: "a".repeat(145000), content: "b".repeat(145000) }), /256 KiB/)
+  assert.throws(() => readCompactionSummary({ encrypted_content: "gAAAA-not-a-Dot-token" }), /no readable/)
+})
+
+test("new readable carriers do not turn unknown parts into text or elevate roles", () => {
+  const item = { type:"compaction", encrypted_content:encodeDotSummary("history only"), content:[{type:"encrypted_content",text:"not visible"}] }
+  assert.equal(readCompactionSummary(item), "history only")
+  for (const role of ["system","developer"]) {
+    assert.throws(() => parseResponsesRequest({model:body.model,input:[{role,content:[item]}]}), /conversation history/)
+  }
+})
+
+test("a projected legacy checkpoint can use only the exact readable copy in this request", async () => {
+  const raw = "opaque-from-issuer.do-not-forward"
+  const lost = { type: "compaction", encrypted_content: raw }
+  const fact = "Prior decision: keep the blue widget."
+  const final = { type: "compaction_summary", id: "cmp_A", status: "completed", encrypted_content: raw, summary: [{ type: "summary_text", text: fact }] }
+  const carrier = { type: "compaction", encrypted_content: "sub2api-compact-v1:" + Buffer.from(fact).toString("base64url") + "." + raw }
+  const pending = { type: "compaction", id: "cmp_A", encrypted_content: "", status: "in_progress" }
+  const tool = { type: "function_call_output", call_id: "call_existing", output: "tool-result-441" }
+  const ask = { role: "user", content: "next-question-173" }
+  for (const pair of [[lost, final], [final, lost], [lost, carrier], [pending, final],
+    [{ role: "assistant", content: [lost] }, final]]) {
+    for (const url of ["/internal/v1/responses", path]) {
+      const r = await probe(server, { model: body.model, input: [...pair, tool, ask] }, {}, { path: url, replyText: summary })
+      assert.equal(r.status, 200)
+      const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+      for (const s of [fact, "call_existing", tool.output, ask.content]) assert.ok(sent.includes(s), s)
+      assert.ok(!sent.includes(raw) && !sent.includes("sub2api-compact-v1:"))
+    }
+  }
+  const alien = { ...final, encrypted_content: "unrelated-blob" }
+  for (const items of [
+    [lost], [lost, alien], [pending, final, alien],
+    [{ ...lost, id: "cmp_different" }, final],
+    [lost, final, { ...final, summary: "different readable history" }],
+    [lost, { ...final, status: "in_progress" }, ask],
+    [lost, { type: "compaction", encrypted_content: encodeDotSummary(fact) }],
+    [{ ...lost, encrypted_content: "dot-summary-v1:!" }, final],
+  ]) {
+    const r = await probe(server, { model: body.model, input: [...items, ask] })
+    assert.equal(r.status, 400)
+    assert.equal(r.calls.length, 0)
+  }
+})
+
+test("a new Dot checkpoint is replayable if the client keeps just the readable field", async () => {
+  const issued = await probe(server, body, {}, { path, replyText: summary })
+  const { type, summary: readable } = JSON.parse(issued.output).output[0]
+  assert.deepEqual(readable, [{ type: "summary_text", text: summary }])
+  const r = await probe(server, { model: body.model, input: [{ type, summary: readable }, { role: "user", content: "final-marker-812" }] })
+  assert.equal(r.status, 200)
+  const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+  for (const marker of ["EARLY_ALPHA", "old-call", "File did not exist", "final-marker-812"]) assert.ok(sent.includes(marker))
+})
+
+test("projected legacy DeepSeek with its documented text envelope needs no other copy", async () => {
+  const text = "\n**1. Primary Request and Intent:** remember 原始代号-476.\n2. Key Technical Concepts: preserve result KEY_DETAIL_91.\n"
+  const legacy = { type: "compaction", encrypted_content: " \n<summary>" + text + "</summary>\r\n" }
+  for (const suffix of ["", "/compact"]) {
+    const r = await probe(server, { model: body.model, input: [legacy, { role:"user", content:"next-message-829" }] }, {},
+      { path: "/internal/v1/responses" + suffix, replyText: summary })
+    assert.equal(r.status, 200)
+    const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+    for (const s of ["原始代号-476","KEY_DETAIL_91","next-message-829"]) assert.ok(sent.includes(s))
+    assert.ok(!sent.includes("<summary>"))
+  }
+  for (const raw of [
+    "<summary>gAAAA-unreadable</summary>", "<summary>" + text, "<summary>" + text + "</summary> unrelated suffix",
+    Buffer.from(text).toString("base64url"), "This looks like English but has no format marker",
+    "ordinary token with <summary>" + text + "</summary>",
+  ]) assert.throws(() => readCompactionSummary({ encrypted_content:raw }), /no readable/)
+})

@@ -33,7 +33,7 @@ If the prior conversation contains a note about files at /tmp/compaction/segment
 
 func buildGrokCompactRequestBody(body []byte) ([]byte, error) {
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return nil, fmt.Errorf("decode compact request: %w", err)
 	}
 
@@ -90,8 +90,14 @@ func normalizeGrokCompactInput(value any) ([]any, error) {
 // turns. The encrypted blob originated as Grok reasoning and must be replayed
 // under that type. The visible summary is added as conversation context.
 func convertOpenAICompactInputsForGrok(body []byte) ([]byte, error) {
+	// New gateway carriers unpack to exactly the same Grok wire representation
+	// as old, full compact items. Native untagged ciphertext stays opaque.
+	body, _, err := expandLocalCompactions(body, true)
+	if err != nil {
+		return nil, err
+	}
 	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &payload); err != nil {
 		return nil, err
 	}
 	items, ok := payload["input"].([]any)
@@ -108,7 +114,7 @@ func convertOpenAICompactInputsForGrok(body []byte) ([]byte, error) {
 			continue
 		}
 		changed = true
-		if encrypted := strings.TrimSpace(stringValue(item["encrypted_content"])); encrypted != "" {
+		if encrypted := stringValue(item["encrypted_content"]); strings.TrimSpace(encrypted) != "" {
 			converted = append(converted, map[string]any{
 				"type":              "reasoning",
 				"summary":           []any{},
@@ -156,7 +162,7 @@ func convertGrokResponseToOpenAICompact(body []byte) ([]byte, error) {
 		}
 		switch strings.TrimSpace(stringValue(item["type"])) {
 		case "reasoning":
-			if value := strings.TrimSpace(stringValue(item["encrypted_content"])); value != "" {
+			if value := stringValue(item["encrypted_content"]); strings.TrimSpace(value) != "" {
 				encrypted = value
 			}
 		case "message":
@@ -184,6 +190,10 @@ func convertGrokResponseToOpenAICompact(body []byte) ([]byte, error) {
 		"encrypted_content": encrypted,
 	}
 	if summary := strings.TrimSpace(strings.Join(summaryParts, "\n")); summary != "" {
+		// Native-only or oversized results retain the prior native representation.
+		if portable, ok := encodeLocalCompact(summary, encrypted); ok {
+			compactItem["encrypted_content"] = portable
+		}
 		compactItem["summary"] = []any{map[string]any{
 			"type": "summary_text",
 			"text": summary,

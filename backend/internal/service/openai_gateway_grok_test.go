@@ -883,7 +883,10 @@ func TestConvertGrokResponseToOpenAICompact(t *testing.T) {
 	require.Equal(t, "resp_grok_1", gjson.GetBytes(converted, "id").String())
 	require.Len(t, gjson.GetBytes(converted, "output").Array(), 1)
 	require.Equal(t, "compaction", gjson.GetBytes(converted, "output.0.type").String())
-	require.Equal(t, "grok-encrypted-state", gjson.GetBytes(converted, "output.0.encrypted_content").String())
+	text, state, err := readLocalCompact(gjson.GetBytes(converted, "output.0.encrypted_content").String())
+	require.NoError(t, err)
+	require.Equal(t, "summary text", text)
+	require.Equal(t, "grok-encrypted-state", state)
 	require.Equal(t, "summary text", gjson.GetBytes(converted, "output.0.summary.0.text").String())
 	require.Equal(t, int64(14), gjson.GetBytes(converted, "usage.total_tokens").Int())
 }

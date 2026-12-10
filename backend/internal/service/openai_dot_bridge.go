@@ -156,5 +156,8 @@ func (s *OpenAIGatewayService) writeOpenAIDotBridgeHTTPError(c *gin.Context, res
 	}
 	MarkResponseCommitted(c)
 	writeError(c, resp.StatusCode, errorType, message)
+	if resp.StatusCode == http.StatusBadRequest && errorType == "invalid_request_error" && gjson.GetBytes(body, "error.code").String() == "invalid_compaction" {
+		return fmt.Errorf("%w: Dot compact history is unreadable", errInvalidGatewayRequest)
+	}
 	return fmt.Errorf("Dot Cloud bridge returned HTTP %d", resp.StatusCode)
 }
