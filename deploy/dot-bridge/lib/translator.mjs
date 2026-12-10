@@ -1285,7 +1285,10 @@ function resolveRequestEffort(rawBodyEffort, defaults = {}) {
 }
 
 export function parseResponsesRequest(body, defaults = {}) {
-  body = { ...body, input: restoreDotCompactionInput(body?.input) }
+  let hasCompactionGap = false
+  body = { ...body, input: restoreDotCompactionInput(body?.input, {
+    onContextGap: () => { hasCompactionGap = true },
+  }) }
   const model = stripProviderPrefix(body?.model || defaults.model || "gpt-6.2-sol")
   const effort = resolveRequestEffort(
     body?.reasoning?.effort || body?.reasoning_effort || body?.effort,
@@ -1501,6 +1504,10 @@ export function parseResponsesRequest(body, defaults = {}) {
       canReplayFullHistory = false
     }
   }
+
+  // Missing history cannot authorize a fresh replay if a stateful pointer
+  // fails. Keep the original pointer, principal and delivery fences.
+  if (previousResponseId && hasCompactionGap) canReplayFullHistory = false
 
   const latestInputItems = previousResponseId
     ? null

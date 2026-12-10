@@ -24,9 +24,9 @@ POST /v1/responses/compact returns response.compaction JSON. A compaction_trigge
 
 Seeing `/v1/responses` in the gateway log does not by itself indicate a routing error. When streaming, an `input` item of type `compaction_trigger` starts compaction on that route. An input containing a previous `compaction` or `compaction_summary` **without** a trigger is a normal continuation, not a request to compress again. The streamed result carries the same replayable item in `output_item.added`, `output_item.done`, and `response.completed`.
 
-If an older client saved only an empty item, use the completed item from that turn or resend the original history without the empty item. If another provider created the item, Dot can use a readable `summary`, `content`, or `text`; with ciphertext alone, continue with the original provider or provide full history. Retrying the opaque item on `/compact` will not recover missing text.
+If an older client saved only an empty item, the bridge first tries its completed copy in the same request. Otherwise it skips the item when other usable conversation input is supplied. If another provider created the item, Dot can use a readable `summary`, `content`, or `text`; with ciphertext alone, Dot cannot recover that earlier text. Provide full history if those earlier details are needed. Retrying the opaque item on `/compact` will not recover missing text.
 
-This is lossy, model-generated text summarization, NOT native OpenAI encrypted reasoning compaction. The encrypted_content wire field carries a provider-specific dot-summary-v1 portable summary encoding (base64url, NOT encryption). It can be replayed through this bridge after restart without a cache; it is not portable to official OpenAI or other providers. Treat it as sensitive conversation data. Foreign opaque compaction without readable summary is rejected, never silently dropped. Requests over 500000 serialized UTF-8 history bytes are rejected instead of silently truncated. Images/audio are not interpreted by this text summary. Recheck critical facts after compaction.
+This is lossy, model-generated text summarization, NOT native OpenAI encrypted reasoning compaction. The encrypted_content wire field carries a provider-specific dot-summary-v1 portable summary encoding (base64url, NOT encryption). It can be replayed through this bridge after restart without a cache; it is not portable to official OpenAI or other providers. Treat it as sensitive conversation data. Missing optional compaction without readable summary no longer rejects a request with other usable conversation input: it is skipped without adding prompt text. Requests over 500000 serialized UTF-8 history bytes are rejected instead of silently truncated. Images/audio are not interpreted by this text summary. Recheck critical facts after compaction.
 
 ## Reading a projected Sub2API checkpoint
 
@@ -44,8 +44,8 @@ on Grok, Sub2API restores the native state instead of sending the wrapper to xAI
 Deploy the gateway and bundled worker from the same revision. Native provider
 items are not rewritten at issuance. An older item with readable `summary`,
 `content` or `text` can still be used as-is. If only an unmarked native token
-survives, a newer gateway cannot manufacture its missing text: resume via its
-original provider/protocol or resend the full history. A Grok result with no
+survives, the gateway cannot manufacture its missing text. It skips the unreadable
+checkpoint when other usable input exists; resend full history to restore earlier facts. A Grok result with no
 portable summary stays native. Do not paste tokens into logs or bug reports;
 the endpoint, serving account ID, presence of the two known prefixes (yes/no),
 and presence of readable fields are sufficient first diagnostics.
@@ -103,8 +103,27 @@ A category of unrecognized is not proof of encryption or which provider issued i
 
 A uniquely matching completed summary/content-only item in the SAME request
 can now recover an empty lifecycle placeholder by ID. It cannot identify a
-nonempty opaque blob. Conflicting copies, unreadable native state and corrupt
-carriers still fail before Dot RPC. A nonempty new question is not a replacement
+nonempty opaque blob. Conflicting copies are not guessed; missing representations are skipped when
+other usable conversation input exists. Corrupt recognized carriers still fail before Dot RPC. A nonempty new question is not a replacement
 for missing earlier history. This fixes a reproduced parsing gap; without the
 failing request shape and deployed revision it does not establish the cause of
 an individual operations-dashboard screenshot.
+
+
+## Missing-summary continuation policy
+
+Missing summaries and empty/unknown-provider checkpoint projections are optional
+metadata for a request that contains usable messages, a readable summary, or tool
+results. The bridge first attempts local decoding and matching copies, then
+skips only the unreadable checkpoint/part. It sends the remaining conversation
+and tool results in order without inserting warnings, placeholders, context-gap
+instructions or synthetic assistant turns. It does not decode an unknown blob
+into invented text. This is best-effort continuation, not recovery of discarded
+history.
+
+No new switch or busy flag is needed; the same selected Dot account is used.
+Input consisting solely of an unusable checkpoint does not generate a fake task.
+Malformed tagged encodings, resource limits, privileged roles, authorization and
+uncertain tool-delivery safeguards remain. A missing checkpoint cannot authorize
+fresh replay of an unavailable previous_response_id; that pointer is preserved.
+No cache-hit token counts are fabricated.

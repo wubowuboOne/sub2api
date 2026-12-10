@@ -122,7 +122,7 @@ test("visible compaction history survives both ordinary replay and explicit reco
   }
 })
 
-test("empty, foreign-only, malformed and oversized summaries are rejected before a Dot RPC", async () => {
+test("empty/foreign-only without other history, malformed and oversized summaries are rejected", async () => {
   for (const item of [
     { type: "compaction", id: "cmp_empty", encrypted_content: "" },
     { type: "compaction_summary", encrypted_content: "opaque-other-provider" },
@@ -131,7 +131,7 @@ test("empty, foreign-only, malformed and oversized summaries are rejected before
     { type: "compaction_summary", content: [{ text: "é".repeat(65536) }, { text: "é".repeat(65536) }] },
   ]) {
     for (const suffix of ["", "/compact"]) {
-      const r = await probe(server, { model: body.model, input: [item, ...history] }, {}, { path: "/internal/v1/responses" + suffix })
+      const r = await probe(server, { model: body.model, input: [item] }, {}, { path: "/internal/v1/responses" + suffix })
       assert.equal(r.status, 400)
       assert.equal(r.calls.length, 0)
     }
@@ -238,8 +238,15 @@ test("a projected legacy checkpoint can use only the exact readable copy in this
     [{ ...lost, encrypted_content: "dot-summary-v1:!" }, final],
   ]) {
     const r = await probe(server, { model: body.model, input: [...items, ask] })
-    assert.equal(r.status, 400)
-    assert.equal(r.calls.length, 0)
+    const malformed = items.some(it => it.encrypted_content === "dot-summary-v1:!")
+    assert.equal(r.status, malformed ? 400 : 200)
+    if (malformed) assert.equal(r.calls.length, 0)
+    else {
+      const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+      assert.ok(sent.includes(ask.content))
+      assert.ok(!sent.includes(raw) && !sent.includes("unrelated-blob"))
+      assert.ok(!sent.includes("Earlier compacted history is unavailable"))
+    }
   }
 })
 

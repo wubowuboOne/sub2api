@@ -35,7 +35,7 @@ test("unknown provider blob is diagnosed at its actual input position without co
  for (const nested of [false, true]) {
   const bad = { type: "compaction", id: "private-item-id-2600", encrypted_content: "private-opaque-state-2600" }
   const item = nested ? { role: "assistant", content: [{ type: "output_text", text: "VISIBLE_CONTEXT" }, bad] } : bad
-  const r = await probe(server, { model, stream: true, input: [{ role: "user", content: "PRIVATE_HISTORY_2600" }, item, ...tools] })
+  const r = await probe(server, { model, stream: true, input: [{ type: "reasoning", encrypted_content: "PRIVATE_HISTORY_2600" }, nested ? { role: "assistant", content: [{ type: "output_text", text: "" }, bad] } : bad] })
   assert.equal(r.status, 400)
   assert.equal(r.calls.length, 0)
   const error = JSON.parse(r.output).error
@@ -44,7 +44,7 @@ test("unknown provider blob is diagnosed at its actual input position without co
   for (const secret of ["private-item-id-2600", "private-opaque-state-2600", "PRIVATE_HISTORY_2600"]) assert.ok(!r.output.includes(secret))
  }
 })
-test("summary-only copies do not guess nonempty ciphertext, accept unfinished copies, or resolve conflicts", async () => {
+test("unrecoverable copies do not block supplied readable input or pretend to decrypt", async () => {
  const opaque = { ...old, status: "completed", encrypted_content: "private-opaque-state-2600" }
  for (const input of [
   [opaque, completed],
@@ -54,8 +54,10 @@ test("summary-only copies do not guess nonempty ciphertext, accept unfinished co
   [old, { ...completed, encrypted_content: "wire-A" }, { ...completed, encrypted_content: "wire-B" }],
  ]) {
   const r = await probe(server, { model, input: [...input, ...tools] })
-  assert.equal(r.status, 400)
-  assert.equal(r.calls.length, 0)
+  assert.equal(r.status, 200)
+  const sent = JSON.stringify(r.calls.find(c => c.method === RPC_METHODS.ADD_USER_MESSAGE).request)
+  for (const marker of ["NEXT_2600", "RESULT_2600", "call_2600"]) assert.ok(sent.includes(marker))
+  for (const hidden of ["private-opaque-state-2600", "wire-A", "wire-B", "Earlier compacted history is unavailable"]) assert.ok(!sent.includes(hidden))
  }
 })
 test("valid tagged Dot summary alone is readable on the screenshot model", async () => {

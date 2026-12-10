@@ -170,10 +170,42 @@ export function readCompactionSummary(item) {
   throw Object.assign(compactInputError("This compaction item has no readable Dot summary; " + recovery), { [missingRepresentation]: true })
 }
 
-export function restoreDotCompactionInput(input) {
+// A missing optional checkpoint must not veto usable conversation input.
+// Count only representations consumed by the translator, not instructions,
+// tool declarations, ciphertext, item references, or invented fallback text.
+function hasReadableReplayInput(input) {
+  const text = v => typeof v === "string" && !!v.trim()
+  function part(p) {
+    if (typeof p === "string") return text(p)
+    if (!p || typeof p !== "object") return false
+    if (isCompactionItem(p)) {
+      try { return !!readCompactionSummary(p) } catch { return false }
+    }
+    if ((!p.type || ["text", "input_text", "output_text"].includes(p.type)) && text(p.text)) return true
+    return (p.type === "input_image" || p.type === "image_url") &&
+      (text(p.image_url) || text(p.image_url?.url))
+  }
+  return input.some(item => {
+    if (typeof item === "string") return text(item)
+    if (!item || typeof item !== "object") return false
+    if (isCompactionItem(item)) return part(item)
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
+      const v = item.output
+      return text(v) || (v != null && typeof v === "object" && JSON.stringify(v) !== "{}" && JSON.stringify(v) !== "[]")
+    }
+    if (item.type === "input_text" || item.type === "input_image") return part(item)
+    if (item.type && item.type !== "message") return false
+    const role = item.role || "user"
+    if (role !== "assistant" && role !== "user") return false
+    return text(item.content) || (Array.isArray(item.content) && item.content.some(part))
+  })
+}
+
+export function restoreDotCompactionInput(input, { onContextGap } = {}) {
   if (!Array.isArray(input)) return input
   let copies
   let expandedBytes = 0
+  let readableInput
   function resolve(item) {
     try {
       return readCompactionSummary(item)
@@ -199,6 +231,15 @@ export function restoreDotCompactionInput(input) {
   }
   function resolveAt(item, path) {
     try { return resolve(item) } catch (err) {
+      // Only genuinely missing representations may be skipped. Bad
+      // encodings, size limits, roles and invalid wire types still fail.
+      if (err?.[missingRepresentation] &&
+          (item.encrypted_content == null || typeof item.encrypted_content === "string") &&
+          (item.status == null || item.status === "in_progress" || item.status === "completed") &&
+          (readableInput ??= hasReadableReplayInput(input))) {
+        onContextGap?.(path)
+        return null
+      }
       if (err?.errorCode === "invalid_compaction") {
         // Fixed categories + numeric input location only. Never expose IDs,
         // ciphertext, summary values, credentials, or any body-derived text.
@@ -216,18 +257,27 @@ export function restoreDotCompactionInput(input) {
       throw err
     }
   }
-  return input.map((item, index) => {
+  return input.flatMap((item, index) => {
     const path = "input[" + index + "]"
     if (isCompactionItem(item)) {
-      return { role: "assistant", content: [{ type: "output_text", text: "<conversation_summary>\n" + resolveAt(item, path) + "\n</conversation_summary>" }] }
+      const text = resolveAt(item, path)
+      // Missing optional metadata produces no synthetic conversation turn.
+      if (text === null) return []
+      return [{ role: "assistant", content: [{ type: "output_text", text: "<conversation_summary>\n" + text + "\n</conversation_summary>" }] }]
     }
     if (Array.isArray(item?.content)) {
-      return { ...item, content: item.content.map((part, partIndex) => {
-        if (!isCompactionItem(part)) return part
+      let changed = false
+      const content = item.content.flatMap((part, partIndex) => {
+        if (!isCompactionItem(part)) return [part]
         if (item.role !== "assistant" && item.role !== "user") throw compactInputError("Compaction must be supplied as conversation history")
-        return { type: item.role === "assistant" ? "output_text" : "input_text", text: resolveAt(part, path + ".content[" + partIndex + "]") }
-      }) }
+        changed = true
+        const text = resolveAt(part, path + ".content[" + partIndex + "]")
+        return text === null ? [] : [{ type: item.role === "assistant" ? "output_text" : "input_text", text }]
+      })
+      if (!changed) return [item]
+      // An empty former assistant placeholder must not prove full-history replay.
+      return content.length ? [{ ...item, content }] : []
     }
-    return item
+    return [item]
   })
 }
