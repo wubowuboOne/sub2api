@@ -19,6 +19,23 @@ type openAIDotBridgeRequestKey struct{}
 
 type openAIDotBridgeSessionKey struct{}
 
+type openAIDotProbeKey struct{}
+
+// Only the account-test service grants this account-bound diagnostic scope.
+// Inspect credentials without changing scheduler state or permitting normal traffic.
+func allowOpenAIDotAccountProbe(ctx context.Context, account *Account) bool {
+	if account == nil || !account.IsOpenAIDotBridgeEnabled() || ctx.Value(openAIDotProbeKey{}) != account.ID {
+		return false
+	}
+	probe := *account
+	probe.Schedulable = true
+	probe.PerformancePaused = false
+	probe.RateLimitResetAt = nil
+	probe.OverloadUntil = nil
+	probe.TempUnschedulableUntil = nil
+	return probe.IsSchedulable()
+}
+
 type openAIDotBridgeSender interface {
 	Do(*http.Request) (*http.Response, error)
 }

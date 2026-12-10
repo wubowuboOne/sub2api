@@ -383,6 +383,33 @@ export async function callAsbUnary(method, request, cred, { fetchImpl = fetch, s
   return parsed ?? {}
 }
 
+// ASB's StartIfIdle enum starts a new turn; a missing mode can steer a running one.
+// All retries preserve clientUserMessageId so the provider deduplicates delivery.
+export async function addUserMessage(cred, request, { fetchImpl = fetch, signal, grpcUrl = ASB_GRPC_URL, retryDelaysMs = [250, 750] } = {}) {
+  const input = { ...request, mode: 3 }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const result = await callAsbUnary(RPC_METHODS.ADD_USER_MESSAGE, input, cred, { fetchImpl, signal, grpcUrl })
+      const outcome = String(result?.admissionOutcome || "")
+      if (outcome && !/ADMISSION_OUTCOME_(STARTED|DUPLICATE)$/.test(outcome)) {
+        throw new AsbRpcError("Dot thread did not start a new turn (" + outcome + ")", { code: "THREAD_BUSY", httpStatus: 409 })
+      }
+      return result
+    } catch (err) {
+      const transient = err instanceof AsbRpcError
+        ? [502, 503, 504].includes(Number(err.httpStatus))
+        : err?.name !== "AbortError" && (err instanceof TypeError || ["ECONNRESET", "ETIMEDOUT", "EPIPE"].includes(err?.code))
+      if (signal?.aborted || !transient || attempt >= retryDelaysMs.length) throw err
+      await new Promise((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(signal.reason || new Error("Aborted")) }
+        const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve() }, retryDelaysMs[attempt])
+        if (signal?.aborted) abort()
+        else signal?.addEventListener("abort", abort, { once: true })
+      })
+    }
+  }
+}
+
 export async function listLiveModels(cred, { fetchImpl = fetch, signal, grpcUrl = ASB_GRPC_URL } = {}) {
   const res = await callAsbUnary(RPC_METHODS.LIST_MODELS, { limit: 100 }, cred, { fetchImpl, signal, grpcUrl })
   const values = res?.data?.values
@@ -753,6 +780,8 @@ export class AeonChildSessionManager {
     pendingTtlMs = 10 * 60 * 1000,
     convTtlMs = 15 * 60 * 1000,
     maxConvThreads = 100,
+    maxChainReplayBytes = 4 * 1024 * 1024,
+    maxReplayBytes = 16 * 1024 * 1024,
   } = {}) {
     this.maxStandby = maxStandby
     this.standbyTtlMs = standbyTtlMs
@@ -760,6 +789,8 @@ export class AeonChildSessionManager {
     this.pendingTtlMs = pendingTtlMs
     this.convTtlMs = convTtlMs
     this.maxConvThreads = maxConvThreads
+    this.maxChainReplayBytes = maxChainReplayBytes
+    this.maxReplayBytes = maxReplayBytes
     this.standby = [] // { key, principalKey, threadId, appliedServiceTier, relaxedSandbox, createdAt }
     this.chains = new Map() // responseId -> { threadId, model, principalKey, updatedAt }
     this.replenishing = new Set()
@@ -827,6 +858,15 @@ export class AeonChildSessionManager {
         this.chains.delete(k)
       }
     }
+    let replayBytes = [...this.chains.values()].reduce((sum, entry) => sum + (entry.historyBytes || 0), 0)
+    if (replayBytes > this.maxReplayBytes) {
+      for (const entry of [...this.chains.values()].sort((a, b) => a.updatedAt - b.updatedAt)) {
+        replayBytes -= entry.historyBytes || 0
+        entry.historyTurns = null
+        entry.historyBytes = 0
+        if (replayBytes <= this.maxReplayBytes) break
+      }
+    }
     for (const [tid, pending] of this.pendingTurns.entries()) {
       if (!pending.inFlight && now - pending.updatedAt > this.pendingTtlMs) {
         this.clearPendingTurn(tid)
@@ -859,12 +899,17 @@ export class AeonChildSessionManager {
 
   saveChain(responseId, threadId, model, cred = null, meta = {}) {
     if (!responseId || !threadId) return
+    let historyTurns = Array.isArray(meta.historyTurns) ? structuredClone(meta.historyTurns) : null
+    let historyBytes = historyTurns ? Buffer.byteLength(JSON.stringify(historyTurns)) : 0
+    if (historyBytes > this.maxChainReplayBytes) { historyTurns = null; historyBytes = 0 }
     this.chains.set(String(responseId), {
       threadId,
       model,
       principalKey: cred ? credPrincipalKey(cred) : "",
       lastDevHash: meta?.devHash ? String(meta.devHash) : "",
       lastUsage: meta?.usage || null,
+      historyTurns,
+      historyBytes,
       updatedAt: Date.now(),
     })
     this._prune()
@@ -1412,10 +1457,11 @@ export async function* executeAeonChildStream(
           if (notif.error?.params) {
             const ep = notif.error.params
             if (turnIdRef.value && ep.turnId && ep.turnId !== turnIdRef.value) continue
-            const rawErrMsg = ep.error?.message || ep.message || "Cloud turn error"
+            const rawErrMsg = ep.error?.additionalDetails || ep.error?.message || ep.message || "Cloud turn error"
             const embedded = parseEmbeddedUpstreamError(rawErrMsg)
             const msg = embedded?.message || rawErrMsg
             const codexErrorInfo = extractCodexErrorInfo(ep.error || ep)
+            const errorHttpStatus = embedded?.httpStatus || (/SERVER_OVERLOADED/i.test(codexErrorInfo) ? 503 : undefined)
             const contextWindowExceeded = isContextWindowExceededError(
               { message: msg, httpStatus: embedded?.httpStatus, body: ep, codexErrorInfo },
               codexErrorInfo,
@@ -1424,7 +1470,7 @@ export async function* executeAeonChildStream(
               type: "error",
               message: msg,
               errorInfo: codexErrorInfo || null,
-              errorHttpStatus: embedded?.httpStatus,
+              errorHttpStatus,
               errorType: embedded?.type || null,
               errorCode: embedded?.code || null,
               errorParam: embedded?.param || null,
@@ -1433,7 +1479,7 @@ export async function* executeAeonChildStream(
             }
             if (!ep.willRetry) {
               throw new AsbRpcError(msg, {
-                httpStatus: embedded?.httpStatus,
+                httpStatus: errorHttpStatus,
                 errorType: embedded?.type,
                 errorCode: embedded?.code,
                 param: embedded?.param,
@@ -1622,7 +1668,7 @@ export async function* executeAeonChildStream(
             clearSettle()
             const turnErrorInfo = extractCodexErrorInfo(p.turn?.error)
             const rawTurnError =
-              p.turn?.error?.message ||
+              p.turn?.error?.additionalDetails || p.turn?.error?.message ||
               (p.turn?.status === "TURN_STATUS_FAILED" ? (turnErrorInfo || "Cloud turn failed") : null)
             const embeddedTurnError = rawTurnError ? parseEmbeddedUpstreamError(rawTurnError) : null
             const turnError = embeddedTurnError?.message || rawTurnError
@@ -1643,7 +1689,7 @@ export async function* executeAeonChildStream(
               durationMs: Number(p.turn?.durationMs || Date.now() - startedAt),
               error: turnError,
               errorInfo: turnErrorInfo || null,
-              errorHttpStatus: embeddedTurnError?.httpStatus,
+              errorHttpStatus: embeddedTurnError?.httpStatus || (/SERVER_OVERLOADED/i.test(turnErrorInfo) ? 503 : undefined),
               errorType: embeddedTurnError?.type || null,
               errorCode: embeddedTurnError?.code || null,
               errorParam: embeddedTurnError?.param || null,
@@ -1739,25 +1785,8 @@ export async function* executeAeonChildStream(
       throw abortErr
     }
 
-    if (!completed && !attachCtl.signal.aborted) {
-      if (!emittedFinalOutput) {
-        throw new AsbRpcError("ASB ThreadService/Attach stream closed before turn completion", {
-          httpStatus: 502,
-        })
-      }
-      yield {
-        type: "turn_completed",
-        threadId,
-        turnId: turnIdRef.value,
-        status: "TURN_STATUS_COMPLETED",
-        stopReason: "stop",
-        toolCalls: [],
-        durationMs: Date.now() - startedAt,
-        error: null,
-        usage: latestUsage,
-        effectiveModel: reroutedModel || model,
-        serviceTier: appliedServiceTier,
-      }
+    if (!completed) {
+      throw new AsbRpcError("ASB ThreadService/Attach stream closed before turn completion", { httpStatus: 502 })
     }
     return { parkedForTools: false, completed: true }
   }
@@ -1961,7 +1990,7 @@ export async function* executeAeonChildStream(
         addReq.outputSchema = outputSchema
       }
 
-      const addRes = await callAsbUnary(RPC_METHODS.ADD_USER_MESSAGE, addReq, cred, {
+      const addRes = await addUserMessage(cred, addReq, {
         fetchImpl,
         signal: attachCtl.signal,
         grpcUrl,
@@ -2043,7 +2072,7 @@ export async function* executeAeonChildStream(
       }
       return { admitted, parkedForTools }
     } catch (err) {
-      if (allowFallbackOnPreAdmitError && !admitted && !signal?.aborted && isMissingThreadError(err)) {
+      if (allowFallbackOnPreAdmitError && !admitted && !signal?.aborted && (isMissingThreadError(err) || err?.code === "THREAD_BUSY")) {
         return { admitted: false, parkedForTools: false, fallbackNeeded: true, error: err }
       }
       if (allowFallbackOnContextOverflow && !emittedOutput && isContextWindowExceededError(err) && !signal?.aborted) {
@@ -2064,10 +2093,10 @@ export async function* executeAeonChildStream(
     let convReleased = false
     let gen = null
     let genDone = false
+    let resumeComplete = false
     try {
-      await resumeThread(cred, convThreadId, { wait: true, fetchImpl, signal, grpcUrl }).catch((err) => {
-        if (!isMissingThreadError(err)) throw err
-      })
+      await resumeThread(cred, convThreadId, { wait: true, fetchImpl, signal, grpcUrl })
+      resumeComplete = true
       if (signal?.aborted) {
         const abortErr = new Error("Aborted during ThreadService/Resume")
         abortErr.name = "AbortError"
@@ -2105,6 +2134,11 @@ export async function* executeAeonChildStream(
       // Cached thread expired, rejected, or hit cloud context overflow: drop it and fall back cleanly to fresh Prewarm.
       convReleased = true
       sessionManager.releaseConversationThread(checkedOutConvHash, { drop: true, cred, threadId: convThreadId })
+      threadId = null
+      reused = false
+      effectiveInputItems = inputItems
+    } catch (err) {
+      if (resumeComplete || signal?.aborted || !isMissingThreadError(err)) throw err
       threadId = null
       reused = false
       effectiveInputItems = inputItems

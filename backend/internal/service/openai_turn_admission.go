@@ -348,7 +348,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 				return nil, denyOpenAITurn("latest_state_unavailable")
 			}
 			control, found := controls[latest.ID]
-			if !found || control.Paused {
+			if !found || (control.Paused && !allowOpenAIDotAccountProbe(ctx, latest)) {
 				return nil, denyOpenAITurn("account_ineligible")
 			}
 		}
@@ -378,7 +378,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 		}
 		latest = view
 	}
-	if authoritativeRead && !latest.IsSchedulable() {
+	if authoritativeRead && !latest.IsSchedulable() && !allowOpenAIDotAccountProbe(ctx, latest) {
 		return nil, denyOpenAITurn("account_ineligible")
 	}
 	if authoritativeRead && latest.IsShadow() && (parent == nil || parent.IsShadow() ||
@@ -399,7 +399,7 @@ func (s *OpenAIGatewayService) latestOpenAITurnAccountForGroup(
 	}
 	// A new local block installed before its DB write must not be cleared by an
 	// older snapshot. Unlike the scheduler fast path, this is a pure read.
-	if raw, ok := s.openaiAccountRuntimeBlockUntil.Load(latest.ID); ok {
+	if raw, ok := s.openaiAccountRuntimeBlockUntil.Load(latest.ID); ok && !allowOpenAIDotAccountProbe(ctx, latest) {
 		if until, valid := raw.(time.Time); valid && time.Now().Before(until) {
 			return nil, denyOpenAITurn("account_runtime_blocked")
 		}
@@ -483,10 +483,10 @@ func (s *OpenAIGatewayService) admitOpenAITurnWithGroup(
 	if reason := openAIImageRequestRejection(ctx, latest, outboundModel); reason != "" {
 		return nil, denyOpenAITurn(reason)
 	}
-	if s.getOpenAIAccountModelTransientState().isBlocked(latest.ID, openAIAccountModelTransientModel(outboundModel), time.Now()) {
+	if !allowOpenAIDotAccountProbe(ctx, latest) && s.getOpenAIAccountModelTransientState().isBlocked(latest.ID, openAIAccountModelTransientModel(outboundModel), time.Now()) {
 		return nil, denyOpenAITurn("model_runtime_blocked")
 	}
-	if latest.IsOpenAI() && (latest.isRateLimitActiveForKey(outboundModel) ||
+	if latest.IsOpenAI() && !allowOpenAIDotAccountProbe(ctx, latest) && (latest.isRateLimitActiveForKey(outboundModel) ||
 		(openAIImageGenerationRateLimitApplies(ctx, outboundModel, outboundModel) &&
 			latest.isRateLimitActiveForKey(openAIImageGenerationRateLimitKey))) {
 		return nil, denyOpenAITurn("model_rate_limited")

@@ -1407,7 +1407,7 @@ func IsMaskedProxyURL(raw string) bool {
 // OAuth session. They do not participate in harvest admission or inherit a
 // ticket identity/egress from another session.
 func isOpenAICodexTicketAccount(account *Account, upstreamModels ...string) bool {
-	if account.IsSIWCEnabled() || account.RequireInitialProxy() {
+	if account.IsSIWCEnabled() || account.IsOpenAIDotBridgeEnabled() || account.RequireInitialProxy() {
 		return false
 	}
 	if account == nil || !account.IsOpenAIOAuthLike() || account.IsShadow() || account.isExcelBPSAllModelsEnabled() {

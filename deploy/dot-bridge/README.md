@@ -139,3 +139,11 @@ mode: remove the override or set GATEWAY_OPENAI_LEGACY_COMPATIBILITY_MODE=true a
 recreate the existing deployment containers. No running deployment is changed by
 a Git push alone. Provider-side response pointers remain scoped; compatibility
 cannot recover missing server history or guarantee upstream acceptance.
+
+### Dot diagnostics and continuations
+
+Account connection tests can recheck an active Dot account during a scheduler pause or cooldown. The probe scope does not enable normal traffic or change saved account state; disabled/expired accounts, cost holds, group checks and required proxy policies still apply. Dot does not require native Codex harvest tickets.
+
+Completed text-only Responses history is retained within the existing account/API-key/session scope (4 MiB per response, 16 MiB total, in memory). If its ephemeral thread is gone, the bridge sends the retained history and the new input to a fresh thread. Tool-result deliveries are not replayed from this text cache. A worker restart or an evicted/oversized history still requires the caller to send full history.
+
+New turns use StartIfIdle; transient submission retries reuse the same message ID. A truncated Attach stream is an error, not a completed response. Genuine upstream capacity failures remain visible as 503 errors with their capacity details.

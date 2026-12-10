@@ -1030,6 +1030,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	}
 
 	if account.IsOpenAIDotBridgeEnabled() {
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), openAIDotProbeKey{}, account.ID))
 		recordQualityBatchRoute(c, account, modelID, "openai:dot")
 		if s.openaiGatewayService == nil {
 			return s.sendErrorAndEnd(c, "Dot Cloud gateway is unavailable")

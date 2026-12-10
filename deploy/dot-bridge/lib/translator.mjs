@@ -2582,17 +2582,26 @@ export async function executeProtocolRequest(
   const msgId = `msg_${crypto.randomBytes(12).toString("hex")}`
   const createdAt = Math.floor(Date.now() / 1000)
 
-  // A tool result without an earlier assistant turn depends on the parked Dot thread.
-  const canReplayFullHistory = parsed.canReplayFullHistory !== false &&
-    (!parsed.toolResults?.length || parsed.filteredTurns?.some((turn) => turn.role === "assistant"))
+  // Recover only completed text history from the same principal/session. Never
+  // replay uncertain tool deliveries or treat another account's pointer as ours.
+  const priorChain = parsed.previousResponseId ? sessionManager.getChain(parsed.previousResponseId, cred) : null
+  const hasStoredHistory = parsed.protocol === "responses" && parsed.canReplayFullHistory === false &&
+    !parsed.toolResults?.length && !parsed.filteredTurns?.some(turn => turn.role === "assistant") &&
+    Array.isArray(priorChain?.historyTurns) && priorChain.historyTurns.length > 0
+  const conversationTurns = hasStoredHistory
+    ? [...structuredClone(priorChain.historyTurns), ...(parsed.filteredTurns || [])]
+    : (parsed.filteredTurns || [])
+  const replayInputItems = hasStoredHistory ? formatConversationToInput(conversationTurns) : parsed.inputItems
+  const canReplayFullHistory = (hasStoredHistory || parsed.canReplayFullHistory !== false) &&
+    (!parsed.toolResults?.length || parsed.filteredTurns?.some(turn => turn.role === "assistant"))
   const streamOpts = {
     model: parsed.model,
     effort: parsed.effort,
     serviceTier: parsed.serviceTier,
     modelContextWindow: parsed.modelContextWindow ?? null,
-    inputItems: parsed.inputItems,
+    inputItems: replayInputItems,
     latestInputItems: parsed.latestInputItems,
-    chainedInputItems: parsed.chainedInputItems,
+    chainedInputItems: hasStoredHistory ? (parsed.chainedInputItems || parsed.inputItems) : parsed.chainedInputItems,
     baseInstructions: parsed.baseInstructions,
     developerInstructions: parsed.developerInstructions,
     developerInstructionsHash: parsed.developerInstructionsHash,
@@ -2620,6 +2629,9 @@ export async function executeProtocolRequest(
       sessionManager.saveChain(respId, threadId, effectiveModel, cred, {
         devHash: parsed.developerInstructionsHash || "",
         usage,
+        historyTurns: toolCalls.length === 0 && !parsed.toolResults?.length &&
+          conversationTurns.every(turn => !turn.images?.length)
+          ? [...conversationTurns, { role: "assistant", text, images: [] }] : null,
       })
     }
     // Never save a delta-only previous_response_id / explicitThreadId turn into convThreads,
