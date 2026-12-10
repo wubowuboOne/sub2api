@@ -91,3 +91,20 @@ Command stdout (including "Process exited with code 0") is conversation data,
 not a turn-completion signal. The worker still uses the protocol's terminal
 event; on completion it aborts the subscription instead of waiting for EOF.
 Client-side process polling and real upstream generation time remain separate.
+
+## Diagnosing an unreadable compaction item
+
+Missing-summary errors include a numeric input path and fixed categories only:
+wire=empty/unrecognized/dot_v1/sub2api_v1/invalid_type, readable-field presence,
+and whether a same-request copy is missing, incomplete, conflicting, or mismatched.
+No item IDs, ciphertext, summaries or request content are included. The client
+also receives error.param; gateways using only the message still retain the marker.
+A category of unrecognized is not proof of encryption or which provider issued it.
+
+A uniquely matching completed summary/content-only item in the SAME request
+can now recover an empty lifecycle placeholder by ID. It cannot identify a
+nonempty opaque blob. Conflicting copies, unreadable native state and corrupt
+carriers still fail before Dot RPC. A nonempty new question is not a replacement
+for missing earlier history. This fixes a reproduced parsing gap; without the
+failing request shape and deployed revision it does not establish the cause of
+an individual operations-dashboard screenshot.

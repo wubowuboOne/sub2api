@@ -90,22 +90,26 @@ function requestCheckpointCopies(input) {
   function visit(item) {
     if (!isCompactionItem(item)) return
     const wire = item.encrypted_content
-    if (typeof wire !== "string" || !wire.trim()) return
+    if (wire != null && typeof wire !== "string") return
+    const hasWire = typeof wire === "string" && !!wire.trim()
     const id = typeof item.id === "string" ? item.id : ""
+    // A completed readable-only projection can repair an empty lifecycle
+    // frame with that same unique ID. It cannot identify a nonempty blob.
+    if (!hasWire && (!id || item.status !== "completed")) return
     let text = null
     try {
       text = readCompactionSummary(item)
     } catch (err) {
       if (!err[missingRepresentation]) throw err
     }
-    let nativeWire = wire
-    if (wire.trimStart().startsWith(GATEWAY_PREFIX)) {
+    let nativeWire = hasWire ? wire : ""
+    if (hasWire && wire.trimStart().startsWith(GATEWAY_PREFIX)) {
       const carrier = readGatewayCarrier(wire.trimStart())
       // Grok: the exact original state. DeepSeek: its previous gateway
       // implementation put this exact public summary into encrypted_content.
       nativeWire = carrier.state || carrier.text
     }
-    if (item.status == null || item.status === "completed") remember(byWire, nativeWire, id, text)
+    if (hasWire && (item.status == null || item.status === "completed")) remember(byWire, nativeWire, id, text)
     // An empty lifecycle frame may use an ID only when there is an actual
     // completed copy in the same input with a single unambiguous wire value.
     remember(byId, id, nativeWire, item.status === "completed" ? text : null)
@@ -182,22 +186,46 @@ export function restoreDotCompactionInput(input) {
       const id = typeof item.id === "string" ? item.id : ""
       const hasWire = !!wire?.trim()
       const found = hasWire ? copies.byWire.get(wire) : copies.byId.get(id)
-      if (!found?.text || (hasWire && id && found.identity && found.identity !== id)) throw err
+      if (!found?.text || (hasWire && id && found.identity && found.identity !== id)) {
+        err.compactionCopy = found === null ? "conflicting" : !found ? "missing"
+          : !found.text ? "incomplete" : "identity_mismatch"
+        throw err
+      }
       // Bound amplification if a small input references a large copy thousands of times.
       expandedBytes += Buffer.byteLength(found.text, "utf8")
       if (expandedBytes > MAX_COPY_REPLAY_BYTES) throw compactInputError("Repeated compaction copies exceed the replay limit")
       return found.text
     }
   }
-  return input.map(item => {
+  function resolveAt(item, path) {
+    try { return resolve(item) } catch (err) {
+      if (err?.errorCode === "invalid_compaction") {
+        // Fixed categories + numeric input location only. Never expose IDs,
+        // ciphertext, summary values, credentials, or any body-derived text.
+        const wire = item.encrypted_content
+        const representation = wire == null || wire === "" ? "empty"
+          : typeof wire !== "string" ? "invalid_type"
+          : wire.trimStart().startsWith(PREFIX) ? "dot_v1"
+          : wire.trimStart().startsWith(GATEWAY_PREFIX) ? "sub2api_v1" : "unrecognized"
+        const field = key => Object.hasOwn(item, key) ? "present" : "absent"
+        err.param = path
+        err.message += " [dot_compaction path=" + path + "; wire=" + representation
+          + "; summary=" + field("summary") + "; content=" + field("content")
+          + "; text=" + field("text") + "; copy=" + (err.compactionCopy || "not_checked") + "]"
+      }
+      throw err
+    }
+  }
+  return input.map((item, index) => {
+    const path = "input[" + index + "]"
     if (isCompactionItem(item)) {
-      return { role: "assistant", content: [{ type: "output_text", text: "<conversation_summary>\n" + resolve(item) + "\n</conversation_summary>" }] }
+      return { role: "assistant", content: [{ type: "output_text", text: "<conversation_summary>\n" + resolveAt(item, path) + "\n</conversation_summary>" }] }
     }
     if (Array.isArray(item?.content)) {
-      return { ...item, content: item.content.map(part => {
+      return { ...item, content: item.content.map((part, partIndex) => {
         if (!isCompactionItem(part)) return part
         if (item.role !== "assistant" && item.role !== "user") throw compactInputError("Compaction must be supplied as conversation history")
-        return { type: item.role === "assistant" ? "output_text" : "input_text", text: resolve(part) }
+        return { type: item.role === "assistant" ? "output_text" : "input_text", text: resolveAt(part, path + ".content[" + partIndex + "]") }
       }) }
     }
     return item
