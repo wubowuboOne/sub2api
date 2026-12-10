@@ -249,7 +249,7 @@ func TestDotMissingResponseOwnerPassesUnchangedWithoutStickyBinding(t *testing.T
 
 	sel, _, err := s.SelectAccountWithSchedulerForCapability(
 		WithOpenAIConnectionCapabilityForRequest(ctx, c), &group, "resp_missing_index",
-		"dot-http-session", "gpt-6.1-sol", nil, OpenAIUpstreamTransportAny,
+		"rotated-session", "gpt-6.1-sol", nil, OpenAIUpstreamTransportAny,
 		OpenAIEndpointCapabilityResponses, false, false, true, PlatformOpenAI,
 	)
 	if err != nil {

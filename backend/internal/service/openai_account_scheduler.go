@@ -481,8 +481,7 @@ func (s *defaultOpenAIAccountScheduler) dotStickyContinuationAccount(
 	recovery *openAIAgentRecoveryRequest,
 ) int64 {
 	if s == nil || s.service == nil || recovery == nil || !recovery.httpResponsePointer ||
-		req.Platform != PlatformOpenAI || req.SessionHash == "" || req.SessionHash != recovery.session ||
-		derefGroupID(req.GroupID) != recovery.groupID || req.RequestedModel != recovery.model {
+		req.Platform != PlatformOpenAI || derefGroupID(req.GroupID) != recovery.groupID {
 		return 0
 	}
 	if len(recovery.items) == 0 && recovery.previousResponseID == "" && recovery.owner == nil &&
