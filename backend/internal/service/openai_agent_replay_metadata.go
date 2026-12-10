@@ -35,6 +35,9 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentOAuthReplay(ctx context.Context
 // Each account attempt derives its expected input from the immutable client history.
 func (s *OpenAIGatewayService) prepareOpenAIAgentOAuthReplayForTransport(ctx context.Context, account *Account, body []byte, clientHTTP bool) (context.Context, []byte, error) {
 	r := openAIAgentRecoveryFromContext(ctx)
+	if r != nil && r.dotHTTPContinuation {
+		return ctx, body, nil
+	}
 	if r == nil || !r.disableOwnerBinding || !r.preservesHistory() || r.omittedHistory || r.omitted400History || account == nil || !account.IsOpenAI() {
 		return ctx, body, nil
 	}

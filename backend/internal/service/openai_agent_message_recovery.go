@@ -79,6 +79,8 @@ type openAIAgentRecoveryRequest struct {
 	keyID                int64
 	userID               int64
 	httpResponsePointer  bool
+	dotHTTPContinuation  bool
+	dotContinuationID    int64
 	delivery             *openAIAgentRecoveryDelivery
 	outputs              [][32]byte
 	disallowLearning     bool
@@ -240,7 +242,7 @@ func openAIAgentRecoveryBound(ctx context.Context) bool {
 	request := openAIAgentRecoveryFromContext(ctx)
 	// Evidence still requires native integrity/delivery protection in opt-out
 	// mode. This must not be used to decide whether to pin the producer account.
-	return request != nil && (request.owner != nil || request.conflict || request.mixedOwners || request.lookupErr != nil || request.preservesHistory() || request.previousResponseID != "")
+	return request != nil && (request.dotHTTPContinuation || request.owner != nil || request.conflict || request.mixedOwners || request.lookupErr != nil || request.preservesHistory() || request.previousResponseID != "")
 }
 
 func (r *openAIAgentRecoveryRequest) ownerBindingRequired() bool {
@@ -248,7 +250,7 @@ func (r *openAIAgentRecoveryRequest) ownerBindingRequired() bool {
 }
 
 func (r *openAIAgentRecoveryRequest) preservesHistory() bool {
-	return r != nil && (r.omitted400History || r.omittedHistory || (r.disableOwnerBinding && len(r.items) > 0))
+	return r != nil && (r.dotHTTPContinuation || r.omitted400History || r.omittedHistory || (r.disableOwnerBinding && len(r.items) > 0))
 }
 
 func (r *openAIAgentRecoveryRequest) configureCodexHistory(opts *codexOAuthTransformOptions, httpTransport bool) {
@@ -352,6 +354,12 @@ func (s *OpenAIGatewayService) checkOpenAIAgentRecoveryAccount(ctx context.Conte
 	if request == nil {
 		return nil
 	}
+	if request.dotHTTPContinuation {
+		if account != nil && account.ID == request.dotContinuationID && account.IsOpenAIDotBridgeEnabled() {
+			return nil
+		}
+		return openAIAgentRecoveryError("route_changed")
+	}
 	if request.omitted400History && (request.retry400Route == nil || account == nil ||
 		account.ID != request.retry400Route.accountID || openAIAgentRecoveryConfig(account, request.model) != request.retry400Route.config) {
 		return openAIAgentRecoveryError("route_changed")
@@ -401,6 +409,12 @@ func (s *OpenAIGatewayService) checkOpenAIAgentRecoveryDispatch(ctx context.Cont
 	if err := s.checkOpenAIAgentRecoveryAccount(ctx, account); err != nil {
 		return err
 	}
+	if request := openAIAgentRecoveryFromContext(ctx); request != nil && request.dotHTTPContinuation {
+		if account != nil && account.ID == request.dotContinuationID && account.IsOpenAIDotBridgeEnabled() {
+			return nil
+		}
+		return openAIAgentRecoveryError("route_changed")
+	}
 	if !openAIAgentRecoveryBound(ctx) {
 		return nil
 	}
@@ -431,6 +445,12 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Con
 		return noop, ctx.Err()
 	}
 	request := openAIAgentRecoveryFromContext(ctx)
+	if request != nil && request.dotHTTPContinuation {
+		if account != nil && account.ID == request.dotContinuationID && account.IsOpenAIDotBridgeEnabled() {
+			return noop, nil
+		}
+		return noop, openAIAgentRecoveryError("route_changed")
+	}
 	if request == nil || request.keyID <= 0 || request.session == "" || request.model == "" {
 		return noop, nil
 	}
@@ -735,7 +755,7 @@ func observeOpenAIAgentRecoveryOutput(c *gin.Context, body []byte, nested bool) 
 // proven native task route, including pool-mode same-account retry.
 func OpenAIAgentToolResultContinuation(ctx context.Context) bool {
 	r := openAIAgentRecoveryFromContext(ctx)
-	return r != nil && (r.owner != nil || r.preservesHistory()) && r.toolResult
+	return r != nil && (r.dotHTTPContinuation || r.owner != nil || r.preservesHistory()) && r.toolResult
 }
 
 // A quota rejection precedes execution. An opted-in full-history request can
@@ -763,6 +783,12 @@ func OpenAIAgentRecoveryNoReplay(ctx context.Context) bool {
 // routes do not advertise it on ordinary turns).
 func (s *OpenAIGatewayService) checkOpenAIAgentRecoveryCompaction(ctx context.Context, account *Account, req *http.Request) error {
 	request := openAIAgentRecoveryFromContext(ctx)
+	if request != nil && request.dotHTTPContinuation {
+		if account != nil && account.ID == request.dotContinuationID && account.IsOpenAIDotBridgeEnabled() {
+			return nil
+		}
+		return openAIAgentRecoveryError("route_changed")
+	}
 	if request == nil || (request.owner == nil && !request.preservesHistory() && request.previousResponseID == "") {
 		return nil
 	}

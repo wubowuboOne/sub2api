@@ -475,6 +475,77 @@ func (s *defaultOpenAIAccountScheduler) attemptPreviousResponseLayer(
 	return nil, true, nil
 }
 
+func (s *defaultOpenAIAccountScheduler) dotStickyContinuationAccount(
+	ctx context.Context,
+	req OpenAIAccountScheduleRequest,
+	recovery *openAIAgentRecoveryRequest,
+) int64 {
+	if s == nil || s.service == nil || recovery == nil || !recovery.httpResponsePointer ||
+		req.Platform != PlatformOpenAI || req.SessionHash == "" || req.SessionHash != recovery.session ||
+		derefGroupID(req.GroupID) != recovery.groupID || req.RequestedModel != recovery.model {
+		return 0
+	}
+	if len(recovery.items) == 0 && recovery.previousResponseID == "" && recovery.owner == nil &&
+		!recovery.conflict && !recovery.mixedOwners && recovery.lookupErr == nil {
+		return 0
+	}
+	accountID := req.StickyAccountID
+	if accountID <= 0 {
+		var err error
+		accountID, err = s.service.getStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
+		if err != nil {
+			accountID = 0
+		}
+	}
+	if accountID <= 0 && recovery.owner != nil {
+		accountID = recovery.owner.accountID
+	}
+	if accountID <= 0 && recovery.previousResponseID != "" {
+		accountID, _ = s.service.getOpenAIWSStateStore().GetResponseAccount(ctx, recovery.groupID, recovery.previousResponseID)
+	}
+	if accountID <= 0 {
+		candidates, err := s.service.listSchedulableAccountsForRequest(ctx, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.ExcludedIDs)
+		if err == nil {
+			for i := range candidates {
+				if candidates[i].IsSchedulable() && candidates[i].IsOpenAIDotBridgeEnabled() {
+					accountID = candidates[i].ID
+					break
+				}
+			}
+		}
+	}
+	if accountID <= 0 && s.service.accountRepo != nil {
+		// If a Dot account exists for this API group but is paused or temporarily
+		// unschedulable, report ordinary pool availability below, not a missing
+		// encrypted-owner error.
+		accounts, err := s.service.accountRepo.ListByPlatform(ctx, PlatformOpenAI)
+		if err == nil {
+			for i := range accounts {
+				account := &accounts[i]
+				if account.IsOpenAIDotBridgeEnabled() &&
+					s.service.openAIAccountMatchesRequestGroup(ctx, account, req.GroupID) &&
+					accountAllowedByAPIKeyGroup(ctx, account) {
+					accountID = account.ID
+					break
+				}
+			}
+		}
+	}
+	if accountID <= 0 {
+		return 0
+	}
+	account, err := s.service.getSchedulableAccount(ctx, accountID)
+	if err != nil || account == nil {
+		if s.service.accountRepo != nil {
+			account, err = s.service.accountRepo.GetByID(ctx, accountID)
+		}
+	}
+	if err != nil || account == nil || !account.IsOpenAIDotBridgeEnabled() {
+		return 0
+	}
+	return accountID
+}
+
 func (s *defaultOpenAIAccountScheduler) Select(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
@@ -489,6 +560,20 @@ func (s *defaultOpenAIAccountScheduler) Select(
 		req.StickyWeighted = false
 	}
 	recovery := openAIAgentRecoveryFromContext(ctx)
+	if dotAccountID := s.dotStickyContinuationAccount(ctx, req, recovery); dotAccountID > 0 {
+		recovery.dotHTTPContinuation = true
+		recovery.dotContinuationID = dotAccountID
+		recovery.disableOwnerBinding = true
+		recovery.lookupErr = nil
+		recovery.conflict = false
+		recovery.mixedOwners = false
+		recovery.owner = nil
+		req.StickyAccountID = dotAccountID
+		req.StickyWeighted = false
+		req.PreserveStickyBinding = true
+		req.DisableStickyEscape = true
+		req.PreviousResponseCanMove = false
+	}
 	// Preserve the public refusal and admission policy, while allowing operators
 	// to identify the exact owner check without capturing conversation state.
 	ownerUnavailable := func(stage string, ownerID int64) error {
@@ -518,7 +603,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 	// Agent-history opt-out does not migrate provider-side response pointers.
 	// Keep this independent of the presence of an encrypted item owner.
 	pointerOwner := int64(0)
-	if recovery != nil && recovery.previousResponseID != "" {
+	if recovery != nil && recovery.dotHTTPContinuation {
+		pointerOwner = recovery.dotContinuationID
+	} else if recovery != nil && recovery.previousResponseID != "" {
 		var pointerErr error
 		pointerOwner, pointerErr = s.service.getOpenAIWSStateStore().GetResponseAccount(ctx, recovery.groupID, recovery.previousResponseID)
 		if pointerErr != nil || pointerOwner <= 0 || req.PreviousResponseID != recovery.previousResponseID {
@@ -753,9 +840,12 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			ownerID = recovery.owner.accountID
 		}
 		if req.GuardianParentAccountID > 0 && req.GuardianParentAccountID != ownerID {
+			if recovery.dotHTTPContinuation {
+				return nil, decision, ErrNoAvailableAccounts
+			}
 			return nil, decision, ownerUnavailable("guardian_owner", ownerID)
 		}
-		if previousResponseID != "" {
+		if previousResponseID != "" && !recovery.dotHTTPContinuation {
 			previousOwner, readErr := s.service.getOpenAIWSStateStore().GetResponseAccount(ctx, derefGroupID(req.GroupID), previousResponseID)
 			if readErr != nil || previousOwner != ownerID {
 				return nil, decision, ownerUnavailable("response_owner", ownerID)
@@ -766,6 +856,9 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return nil, decision, err
 		}
 		if selection == nil || selection.Account == nil {
+			if recovery.dotHTTPContinuation {
+				return nil, decision, ErrNoAvailableAccounts
+			}
 			return nil, decision, ownerUnavailable("owner_selection", ownerID)
 		}
 		// Reject a changed producer route before entering Forward. This also

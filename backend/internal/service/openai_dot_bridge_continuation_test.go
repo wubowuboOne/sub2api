@@ -137,3 +137,177 @@ func TestDotHTTPPreviousResponseSchedulerForward(t *testing.T) {
 	}
 	t.Log("FORWARD account=73 dot=true HTTP=200 pointer=preserved RPC=1 wait=false")
 }
+
+func TestDotMissingResponseOwnerPassesUnchanged(t *testing.T) {
+	calls := make(chan []byte, 1)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		calls <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"id\":\"resp_dot_next\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-6.1-sol\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}"))
+	}))
+	defer worker.Close()
+
+	s := dotTestService(worker)
+	a := dotTestAccount(true)
+	group := int64(8217)
+	a.GroupIDs = []int64{group}
+	a.Credentials["model_mapping"] = map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"}
+	s.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*a}}
+	s.cache = &schedulerTestGatewayCache{}
+	s.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{acquireResults: map[int64]bool{a.ID: true}})
+	s.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+
+	body, err := json.Marshal(map[string]any{
+		"model":                "gpt-6.1-sol",
+		"previous_response_id": "resp_missing_index",
+		"input":                []any{map[string]any{"type": "agent_message", "encrypted_content": "opaque-fixture"}},
+		"instructions":         "",
+		"prompt_cache_key":     "",
+		"metadata":             map[string]any{"keep": ""},
+	})
+	require.NoError(t, err)
+	prepared, err := s.PrepareOpenAIAgentReplayBody(body)
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set("api_key", &APIKey{ID: 19, UserID: 27, GroupID: &group, AllowLongContext: true})
+	SetOpenAIHTTPResponseOwner(c, 27, 19)
+	ctx := s.WithOpenAIAgentMessageRecovery(context.Background(), c, prepared, "dot-http-session", "gpt-6.1-sol")
+	c.Request = c.Request.WithContext(ctx)
+	require.NoError(t, s.bindOpenAIStickySessionDuringSelection(ctx, &group, "dot-http-session", a.ID))
+
+	sel, _, err := s.SelectAccountWithSchedulerForCapability(
+		WithOpenAIConnectionCapabilityForRequest(ctx, c), &group, "resp_missing_index",
+		"dot-http-session", "gpt-6.1-sol", nil, OpenAIUpstreamTransportAny,
+		OpenAIEndpointCapabilityResponses, false, false, true, PlatformOpenAI,
+	)
+	if err != nil {
+		t.Logf("OBSERVED=local_refusal error=%q upstream_calls=0", err.Error())
+		require.NoError(t, err)
+	}
+	require.NotNil(t, sel)
+	if sel.ReleaseFunc != nil {
+		defer sel.ReleaseFunc()
+	}
+	_, err = s.Forward(ctx, c, sel.Account, prepared)
+	require.NoError(t, err)
+	sent := <-calls
+	require.Equal(t, prepared, sent)
+	require.True(t, gjson.GetBytes(sent, "input").Exists())
+	require.Equal(t, "opaque-fixture", gjson.GetBytes(sent, "input.0.encrypted_content").String())
+	require.True(t, gjson.GetBytes(sent, "instructions").Exists())
+	require.Equal(t, "", gjson.GetBytes(sent, "instructions").String())
+	require.True(t, gjson.GetBytes(sent, "prompt_cache_key").Exists())
+	require.Equal(t, "", gjson.GetBytes(sent, "prompt_cache_key").String())
+	t.Logf("OBSERVED=Dot_forward account=%d upstream_calls=1 body_byte_identical=true encrypted_history=preserved empty_instructions=preserved empty_prompt_cache_key=preserved", sel.Account.ID)
+}
+
+func TestDotMissingResponseOwnerPassesUnchangedWithoutStickyBinding(t *testing.T) {
+	calls := make(chan []byte, 1)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		calls <- body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte("{\"id\":\"resp_dot_next\",\"object\":\"response\",\"status\":\"completed\",\"model\":\"gpt-6.1-sol\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}"))
+	}))
+	defer worker.Close()
+
+	s := dotTestService(worker)
+	a := dotTestAccount(true)
+	group := int64(8217)
+	a.GroupIDs = []int64{group}
+	a.Credentials["model_mapping"] = map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"}
+	s.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*a}}
+	s.cache = &schedulerTestGatewayCache{}
+	s.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{acquireResults: map[int64]bool{a.ID: true}})
+	s.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+
+	body, err := json.Marshal(map[string]any{
+		"model":                "gpt-6.1-sol",
+		"previous_response_id": "resp_missing_index",
+		"input":                []any{map[string]any{"type": "agent_message", "encrypted_content": "opaque-fixture"}},
+		"instructions":         "",
+		"prompt_cache_key":     "",
+		"metadata":             map[string]any{"keep": ""},
+	})
+	require.NoError(t, err)
+	prepared, err := s.PrepareOpenAIAgentReplayBody(body)
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set("api_key", &APIKey{ID: 19, UserID: 27, GroupID: &group, AllowLongContext: true})
+	SetOpenAIHTTPResponseOwner(c, 27, 19)
+	ctx := s.WithOpenAIAgentMessageRecovery(context.Background(), c, prepared, "dot-http-session", "gpt-6.1-sol")
+	c.Request = c.Request.WithContext(ctx)
+
+	sel, _, err := s.SelectAccountWithSchedulerForCapability(
+		WithOpenAIConnectionCapabilityForRequest(ctx, c), &group, "resp_missing_index",
+		"dot-http-session", "gpt-6.1-sol", nil, OpenAIUpstreamTransportAny,
+		OpenAIEndpointCapabilityResponses, false, false, true, PlatformOpenAI,
+	)
+	if err != nil {
+		t.Logf("OBSERVED=local_refusal error=%q upstream_calls=0", err.Error())
+		require.NoError(t, err)
+	}
+	require.NotNil(t, sel)
+	if sel.ReleaseFunc != nil {
+		defer sel.ReleaseFunc()
+	}
+	_, err = s.Forward(ctx, c, sel.Account, prepared)
+	require.NoError(t, err)
+	sent := <-calls
+	require.Equal(t, prepared, sent)
+	require.True(t, gjson.GetBytes(sent, "input").Exists())
+	require.Equal(t, "opaque-fixture", gjson.GetBytes(sent, "input.0.encrypted_content").String())
+	require.True(t, gjson.GetBytes(sent, "instructions").Exists())
+	require.Equal(t, "", gjson.GetBytes(sent, "instructions").String())
+	require.True(t, gjson.GetBytes(sent, "prompt_cache_key").Exists())
+	require.Equal(t, "", gjson.GetBytes(sent, "prompt_cache_key").String())
+	t.Logf("OBSERVED=Dot_forward account=%d upstream_calls=1 body_byte_identical=true encrypted_history=preserved empty_instructions=preserved empty_prompt_cache_key=preserved", sel.Account.ID)
+}
+
+func (r schedulerTestOpenAIAccountRepo) ListByPlatform(_ context.Context, platform string) ([]Account, error) {
+	var accounts []Account
+	for _, account := range r.accounts {
+		if account.Platform == platform {
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts, nil
+}
+
+func TestDotUnavailableOwnerDoesNotUseEncryptedOwnerError(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("paused Dot account must not reach upstream")
+	}))
+	defer worker.Close()
+	s := dotTestService(worker)
+	a := dotTestAccount(true)
+	a.Schedulable = false
+	group := int64(8217)
+	a.GroupIDs = []int64{group}
+	a.Credentials["model_mapping"] = map[string]any{"gpt-6.1-sol": "gpt-6.1-sol"}
+	s.accountRepo = schedulerTestOpenAIAccountRepo{accounts: []Account{*a}}
+	s.cache = &schedulerTestGatewayCache{}
+	ctx, c, _ := dotHTTPContinuationContext(t, s, a, "resp_missing_index")
+	// Remove the fixture response owner so routing has neither a sticky nor a pointer map.
+	store := s.getOpenAIWSStateStore()
+	require.NoError(t, store.DeleteResponseAccount(ctx, group, "resp_missing_index"))
+	_, _, err := s.SelectAccountWithSchedulerForCapability(
+		WithOpenAIConnectionCapabilityForRequest(ctx, c), &group, "resp_missing_index",
+		"dot-http-session", "gpt-6.1-sol", nil, OpenAIUpstreamTransportAny,
+		OpenAIEndpointCapabilityResponses, false, false, true, PlatformOpenAI,
+	)
+	require.Error(t, err)
+	var recoveryErr *OpenAIAgentRecoveryError
+	require.NotErrorAs(t, err, &recoveryErr)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	t.Logf("OBSERVED=dot_pool_unavailable error=%q upstream_calls=0", err.Error())
+}
