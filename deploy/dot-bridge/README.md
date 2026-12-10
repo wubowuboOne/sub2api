@@ -78,3 +78,16 @@ an unknown/expired response ID with only new input returns
 previous_response_not_found; resend the complete original history without the
 pointer, after checking that earlier tool-result delivery has finished. A new
 user question alone is not evidence that old history has been recovered.
+
+## Tool-result delivery and completion latency
+
+The worker starts the Attach subscription before a new turn or tool-result
+delivery, without waiting for its response headers before AddUserMessage or
+RespondServerRequest. A buffering subscription must not block the very RPC
+that produces its next event. Accepted or uncertain deliveries are not replayed
+on a fresh thread just because subscription setup fails.
+
+Command stdout (including "Process exited with code 0") is conversation data,
+not a turn-completion signal. The worker still uses the protocol's terminal
+event; on completion it aborts the subscription instead of waiting for EOF.
+Client-side process polling and real upstream generation time remain separate.

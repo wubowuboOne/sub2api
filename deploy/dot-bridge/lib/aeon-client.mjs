@@ -1258,6 +1258,22 @@ export async function* executeAeonChildStream(
     return attachRes
   }
 
+  // Start Attach before dispatch, but do not wait for its response headers:
+  // a buffered Attach may withhold headers until AddUserMessage/tool results.
+  // Capture rejection immediately, including when dispatch itself fails, so
+  // cleanup can abort the subscription without an unhandled rejection.
+  function beginAttach(tid, ctl) {
+    const pending = openAttach(tid, ctl).then(
+      response => ({ response }),
+      error => ({ error }),
+    )
+    return async () => {
+      const result = await pending
+      if (result.error) throw result.error
+      return result.response
+    }
+  }
+
   // Shared NDJSON envelope pump supporting both notifications and native dynamicToolCall serverRequests.
   async function* pumpAttachStream({
     attachRes,
@@ -1771,7 +1787,7 @@ export async function* executeAeonChildStream(
     const threadId = matchedPending.threadId
     const turnIdRef = { value: matchedPending.turnId || null }
     try {
-      const attachRes = await openAttach(threadId, attachCtl)
+      const waitForAttach = beginAttach(threadId, attachCtl)
       const byCallId = new Map(toolResults.map((r) => [String(r.callId), r]))
       const toAnswer = [...matchedPending.calls.values()].filter((c) => !c.answered)
       for (const entry of toAnswer) {
@@ -1790,6 +1806,7 @@ export async function* executeAeonChildStream(
         matchedPending.answeredRequestIds.add(entry.requestId)
       }
       resumed = true
+      const attachRes = await waitForAttach()
 
       yield {
         type: "thread_ready",
@@ -1922,7 +1939,7 @@ export async function* executeAeonChildStream(
     let admitted = false
     let emittedOutput = false
     try {
-      const attachRes = await openAttach(tid, attachCtl)
+      const waitForAttach = beginAttach(tid, attachCtl)
       const clientUserMessageId = crypto.randomUUID()
       const addReq = {
         threadId: tid,
@@ -1951,6 +1968,7 @@ export async function* executeAeonChildStream(
       })
       admitted = true
       turnIdRef.value = addRes?.turn?.id || null
+      const attachRes = await waitForAttach()
 
       yield {
         type: "thread_ready",
