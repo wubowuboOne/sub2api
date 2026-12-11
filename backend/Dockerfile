@@ -10,7 +10,11 @@ COPY go.mod go.sum ./
 COPY third_party ./third_party
 
 # 下载依赖
-RUN go mod download
+RUN for attempt in 1 2 3; do \
+      go mod download && break; \
+      if [ "${attempt}" -eq 3 ]; then exit 1; fi; \
+      sleep $((attempt * 3)); \
+    done
 
 # 复制源代码
 COPY . .

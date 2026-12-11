@@ -66,11 +66,23 @@ func (s *OpenAIGatewayService) buildOpenAIDotBridgeRequest(
 	req.Header.Set("X-Sub2API-OpenAI-FedRAMP", strconv.FormatBool(account.IsChatGPTAccountFedRAMP()))
 	scope := fmt.Sprintf("%d:%d", account.ID, getAPIKeyIDFromContext(c))
 	session, _ := ctx.Value(openAIDotBridgeSessionKey{}).(string)
-	if session = firstNonEmptyString(session, codexClientSessionID(c)); session != "" {
+	if session = firstNonEmptyString(session, openAIDotBridgeBodySessionID(body), codexClientSessionID(c)); session != "" {
 		scope += ":" + hashSensitiveValueForLog(session)
 	}
 	req.Header.Set("X-Sub2API-Session-Scope", scope)
 	return req, nil
+}
+
+// openAIDotBridgeBodySessionID keeps the worker's in-memory response/thread
+// cache scoped to the stable conversation identity carried by Responses
+// clients. Some clients omit the session-id header or rotate it between turns
+// while keeping their body session/cache key stable.
+func openAIDotBridgeBodySessionID(body []byte) string {
+	return firstNonEmptyString(
+		gjson.GetBytes(body, "client_metadata.session_id").String(),
+		gjson.GetBytes(body, "prompt_cache_key").String(),
+		gjson.GetBytes(body, "session_id").String(),
+	)
 }
 
 func (s *OpenAIGatewayService) doOpenAIDotBridge(req *http.Request, account *Account, proxyURL string) (resp *http.Response, resultErr error) {
