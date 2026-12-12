@@ -29,6 +29,10 @@ type AnthropicToResponsesOptions struct {
 	MinOutputTokens                int
 	DeferReasoningEffortValidation bool
 	ResponsesHistoryScope          string
+	// DropForeignThinkingSignatures omits client-carried Anthropic thinking
+	// signatures when the target Responses provider cannot decrypt them. Exact
+	// Responses history restored from ResponsesHistoryScope remains untouched.
+	DropForeignThinkingSignatures bool
 	// OnResponsesHistoryFallback signals visible replay when opaque history
 	// cannot be reused, so callers can discard stale continuation pointers.
 	OnResponsesHistoryFallback func()
@@ -56,7 +60,7 @@ func AnthropicToResponsesWithOptions(req *AnthropicRequest, options AnthropicToR
 			return nil, err
 		}
 	}
-	input, err := convertAnthropicToResponsesInputWithHistory(req.System, req.Messages, options.ResponsesHistoryScope, options.OnResponsesHistoryFallback)
+	input, err := convertAnthropicToResponsesInputWithHistoryOptions(req.System, req.Messages, options.ResponsesHistoryScope, options.OnResponsesHistoryFallback, options.DropForeignThinkingSignatures)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +188,10 @@ func convertAnthropicToResponsesInput(system json.RawMessage, msgs []AnthropicMe
 }
 
 func convertAnthropicToResponsesInputWithHistory(system json.RawMessage, msgs []AnthropicMessage, scope string, onFallback func()) ([]ResponsesInputItem, error) {
+	return convertAnthropicToResponsesInputWithHistoryOptions(system, msgs, scope, onFallback, false)
+}
+
+func convertAnthropicToResponsesInputWithHistoryOptions(system json.RawMessage, msgs []AnthropicMessage, scope string, onFallback func(), dropForeignThinkingSignatures bool) ([]ResponsesInputItem, error) {
 	var out []ResponsesInputItem
 	var historyCalls map[string]struct{ id, outputType string }
 
@@ -231,7 +239,7 @@ func convertAnthropicToResponsesInputWithHistory(system json.RawMessage, msgs []
 				}
 			}
 		}
-		items, err := anthropicMsgToResponsesItems(m)
+		items, err := anthropicMsgToResponsesItemsWithOptions(m, dropForeignThinkingSignatures)
 		if err != nil {
 			return nil, err
 		}
@@ -283,11 +291,15 @@ func isAnthropicBillingHeaderText(text string) bool {
 // anthropicMsgToResponsesItems converts a single Anthropic message into one
 // or more Responses API input items.
 func anthropicMsgToResponsesItems(m AnthropicMessage) ([]ResponsesInputItem, error) {
+	return anthropicMsgToResponsesItemsWithOptions(m, false)
+}
+
+func anthropicMsgToResponsesItemsWithOptions(m AnthropicMessage, dropForeignThinkingSignatures bool) ([]ResponsesInputItem, error) {
 	switch m.Role {
 	case "user":
 		return anthropicUserToResponses(m.Content)
 	case "assistant":
-		return anthropicAssistantToResponses(m.Content)
+		return anthropicAssistantToResponsesWithOptions(m.Content, dropForeignThinkingSignatures)
 	case "system":
 		// Mid-conversation system turns (e.g. hook output) keep system-level
 		// authority: Responses uses developer for them, not user.
@@ -383,6 +395,10 @@ func anthropicUserToResponses(raw json.RawMessage) ([]ResponsesInputItem, error)
 // multi-turn Grok/Codex prompt cache can reuse prior reasoning prefixes.
 // thinking without signature remains ignored (not accepted as plain text input).
 func anthropicAssistantToResponses(raw json.RawMessage) ([]ResponsesInputItem, error) {
+	return anthropicAssistantToResponsesWithOptions(raw, false)
+}
+
+func anthropicAssistantToResponsesWithOptions(raw json.RawMessage, dropForeignThinkingSignatures bool) ([]ResponsesInputItem, error) {
 	// Try plain string.
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
@@ -406,6 +422,9 @@ func anthropicAssistantToResponses(raw json.RawMessage) ([]ResponsesInputItem, e
 	// assistant message that followed it.
 	for _, b := range blocks {
 		if b.Type != "thinking" {
+			continue
+		}
+		if dropForeignThinkingSignatures {
 			continue
 		}
 		sig := strings.TrimSpace(b.Signature)

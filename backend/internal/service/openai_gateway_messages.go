@@ -209,6 +209,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		MinOutputTokens:                configuredMinOutputTokens(s.cfg),
 		DeferReasoningEffortValidation: true,
 		ResponsesHistoryScope:          openAIMessagesResponseHistoryScope(c, account, billingModel),
+		DropForeignThinkingSignatures:  account.Platform == PlatformOpenAI,
 		OnResponsesHistoryFallback:     func() { historyFallback = true },
 		StopSequencesHandledLocally:    true,
 	})
