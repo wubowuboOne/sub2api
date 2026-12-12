@@ -1283,6 +1283,11 @@ func (h *GatewayHandler) CodexModels(c *gin.Context) {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to build Codex models manifest")
 		return
 	}
+	body, err = normalizeCodexModelReasoningLevels(body)
+	if err != nil {
+		h.errorResponse(c, http.StatusInternalServerError, "api_error", "Failed to normalize Codex reasoning levels")
+		return
+	}
 	etag := service.CodexModelsManifestETag(body)
 	c.Header("ETag", etag)
 	if service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), etag) {

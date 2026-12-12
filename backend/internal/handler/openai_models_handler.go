@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,21 @@ func writeOpenAIModelsError(c *gin.Context, status int, errorType, message strin
 }
 
 func writeOpenAIModelsResponse(c *gin.Context, manifest *service.OpenAIModelsResponse) {
+	if manifest != nil && len(manifest.Body) > 0 {
+		body, err := normalizeCodexModelReasoningLevels(manifest.Body)
+		if err != nil {
+			writeOpenAIModelsError(c, http.StatusBadGateway, "upstream_error", "Invalid Codex model manifest")
+			return
+		}
+		if !bytes.Equal(body, manifest.Body) {
+			updated := *manifest
+			updated.Body = body
+			updated.ETag = service.CodexModelsManifestETag(body)
+			updated.NotModified = len(deniedModelsForRequest(c)) == 0 &&
+				service.CodexModelsManifestETagMatches(c.GetHeader("If-None-Match"), updated.ETag)
+			manifest = &updated
+		}
+	}
 	if denied := deniedModelsForRequest(c); len(denied) > 0 && len(manifest.Body) > 0 {
 		body, err := removeDeniedCatalogEntries(manifest.Body, denied)
 		if err != nil {
@@ -73,6 +89,61 @@ func writeOpenAIModelsResponse(c *gin.Context, manifest *service.OpenAIModelsRes
 		return
 	}
 	c.Data(http.StatusOK, "application/json", manifest.Body)
+}
+
+// normalizeCodexModelReasoningLevels makes the Codex model picker expose its
+// full effort range for every listed model, independent of account snapshots
+// and live upstream capability metadata. Preserve each model's default effort
+// and all unrelated metadata; the final body ETag is computed by the caller.
+func normalizeCodexModelReasoningLevels(body []byte) ([]byte, error) {
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, err
+	}
+	if _, ok := envelope["models"]; !ok {
+		return body, nil
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(envelope["models"], &models); err != nil {
+		return nil, err
+	}
+	efforts := []struct {
+		name        string
+		description string
+	}{
+		{"none", "No reasoning"},
+		{"minimal", "Minimal reasoning for quick responses"},
+		{"low", "Fast responses with lighter reasoning"},
+		{"medium", "Balanced reasoning for most tasks"},
+		{"high", "Greater reasoning depth for complex tasks"},
+		{"xhigh", "Extra-high reasoning depth for difficult tasks"},
+		{"max", "Maximum reasoning depth"},
+		{"ultra", "Maximum reasoning with automatic task delegation"},
+	}
+	levels := make([]map[string]string, 0, len(efforts))
+	for _, effort := range efforts {
+		levels = append(levels, map[string]string{"effort": effort.name, "description": effort.description})
+	}
+	encodedLevels, err := json.Marshal(levels)
+	if err != nil {
+		return nil, err
+	}
+	for i, rawModel := range models {
+		var model map[string]json.RawMessage
+		if err := json.Unmarshal(rawModel, &model); err != nil || model == nil {
+			continue
+		}
+		model["supported_reasoning_levels"] = encodedLevels
+		models[i], err = json.Marshal(model)
+		if err != nil {
+			return nil, err
+		}
+	}
+	envelope["models"], err = json.Marshal(models)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(envelope)
 }
 
 // Both discovery endpoints consume the same final catalogue, after group/platform
