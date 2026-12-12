@@ -150,12 +150,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
-	body, _, err = mergeConfiguredCodexModelsManifest(
-		body,
-		nil,
-		group.ModelAllowlist.Models,
-		group.ModelAllowlistEnabled(),
-	)
+	body, _, err = mergeConfiguredCodexModelsManifest(body, nil, group, nil)
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
 	}
@@ -195,12 +190,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 	if !group.CodexModelsManifestConfig.Enabled {
 		configuredModels = openAIConfiguredCodexModelIDsForGroup(visible, group)
 	}
-	body, changed, err := mergeConfiguredCodexModelsManifest(
-		manifest.Body,
-		configuredModels,
-		group.ModelAllowlist.Models,
-		group.ModelAllowlistEnabled(),
-	)
+	body, changed, err := mergeConfiguredCodexModelsManifest(manifest.Body, configuredModels, group, catalog)
 	if err != nil {
 		return fmt.Errorf("merge group configured Codex models: %w", err)
 	}
@@ -524,6 +514,9 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 	}
 
 	if isOpenAICodexGPTModel(modelID) {
+		if isOpenAICodexImageInputModel(modelID) {
+			descriptor.InputModalities = []string{"text", "image"}
+		}
 		descriptor.DisplayName = openaiCodexDisplayName(modelID)
 		descriptor.Description = "OpenAI GPT coding model routed through Sub2API."
 		descriptor.SupportsParallelToolCalls = true
@@ -734,14 +727,20 @@ func isOpenAICodexReasoningGPTModel(modelID string) bool {
 	return isOpenAIGPT6Model(normalized) || normalizeOpenAIGPT62Model(normalized) != "" || strings.HasPrefix(normalized, "gpt-5")
 }
 
+const codexImageInputModalities = `["text","image"]`
+
+// Project-declared GPT image input takes precedence over live and synced catalogs.
 func isOpenAICodexImageInputModel(modelID string) bool {
+	return normalizeGPT63PricingModel(modelID) != "" || isOpenAIGPT62SolOrAstra(modelID) ||
+		isOpenAICodexOriginalDetailModel(modelID)
+}
+
+// Only the legacy official models infer original detail. Newer models can
+// accept image input without implying any particular detail level.
+func isOpenAICodexOriginalDetailModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
-	switch normalizeOpenAIGPT62Model(normalized) {
-	case "gpt-6.2-sol", "gpt-6.2-astra":
-		return true
-	}
 	return isOpenAIGPT6Model(normalized) ||
-		strings.HasPrefix(normalized, "gpt-5") ||
+		(strings.HasPrefix(normalized, "gpt-5") && !isCodexSparkModel(normalized)) ||
 		strings.HasPrefix(normalized, "gpt-4o") ||
 		strings.HasPrefix(normalized, "gpt-4.1") ||
 		strings.HasPrefix(normalized, "gpt-4.5") ||
@@ -900,11 +899,9 @@ func BuildCodexModelsManifest(modelIDs []string) ([]byte, error) {
 }
 
 // BuildCodexModelsManifestForGroup derives input capabilities from the
-// concrete Responses route and group accounts behind a group. Unknown or mixed
-// capabilities fail closed to the text-only descriptor used by the standalone
-// builder. Caller-supplied model IDs still decide which slugs appear; advertised
-// capabilities intersect all active group members that map the alias, including
-// accounts that are not currently schedulable.
+// concrete Responses route and group accounts behind a group. Locally declared
+// GPT image input also works offline. Other capabilities intersect the active
+// group members that map the alias, including temporarily unschedulable accounts.
 func (s *GatewayService) BuildCodexModelsManifestForGroup(
 	ctx context.Context,
 	group *Group,
@@ -1056,13 +1053,17 @@ func buildCodexModelsManifest(
 		seen[modelID] = struct{}{}
 		descriptor := newConfiguredCodexModelDescriptor(metadataModelID)
 		descriptor.Slug = modelID
+		if metadataModelID != modelID {
+			// A template can supply display defaults, but an alias's image input
+			// depends on its actual routes, including passthrough accounts.
+			descriptor.InputModalities = []string{"text"}
+		}
 		descriptor.SupportsSearchTool = searchToolModels[modelID]
 		if metadata, ok := modelMetadata[modelID]; ok {
 			applyUpstreamModelMetadataToCodexDescriptor(&descriptor, metadata)
 		}
-		if imageInputModels[modelID] {
-			// Apply the capability-derived modality after upstream metadata so
-			// a stale official Astra snapshot cannot downgrade the catalog.
+		// Apply the public model's policy after mapped metadata and snapshot conflicts.
+		if imageInputModels[modelID] || isOpenAICodexImageInputModel(modelID) {
 			descriptor.InputModalities = []string{"text", "image"}
 		}
 		if metadataModelID != modelID {
@@ -1163,6 +1164,14 @@ func uniqueCodexMappedModel(accounts []Account, platform string, modelID string)
 	return modelID
 }
 
+// Passthrough may retain mappings as a name filter, but forwards the public ID.
+func codexImageInputTarget(account *Account, modelID, mappedID string) string {
+	if account != nil && account.IsOpenAIPassthroughEnabled() {
+		return modelID
+	}
+	return mappedID
+}
+
 func groupCodexModelSupportsImageInput(
 	platform string,
 	modelID string,
@@ -1198,7 +1207,8 @@ func groupCodexModelSupportsImageInput(
 			continue
 		}
 		candidates++
-		if !accountCodexModelSupportsImageInput(account, account.GetMappedModel(upstreamModel)) {
+		target := codexImageInputTarget(account, upstreamModel, account.GetMappedModel(upstreamModel))
+		if !accountCodexModelSupportsImageInput(account, target) {
 			return false
 		}
 	}
@@ -1325,35 +1335,18 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 	if account == nil {
 		return false
 	}
+	if account.Platform == PlatformOpenAI && isOpenAICodexImageInputModel(upstreamModel) {
+		return true
+	}
 	switch account.Platform {
 	case PlatformOpenAI, PlatformDeepseek, PlatformOpenCodeGo, PlatformMistral, PlatformQwen:
 		if metadata, ok := account.GetUpstreamModelMetadata(upstreamModel); ok {
 			if modalities := normalizeCodexInputModalities(metadata.InputModalities); len(modalities) > 0 {
-				// Official GPT-6 Astra metadata briefly shipped with a stale
-				// text-only modality list. Keep explicit provider metadata
-				// authoritative for compatible hosts, but repair that stale
-				// official snapshot at the capability boundary.
-				if isOpenAIGPT6AstraModel(upstreamModel) && isOfficialOpenAICodexAccount(account) {
-					return true
-				}
 				return stringSliceContains(modalities, "image")
 			}
 		}
-		if account.Platform != PlatformMistral && strings.EqualFold(strings.TrimSpace(upstreamModel), "deepseek-v4-flash-vision-exp") {
-			return account.Type == AccountTypeAPIKey
-		}
-		if account.Platform != PlatformOpenAI || !isOpenAICodexImageInputModel(upstreamModel) {
-			return false
-		}
-		if account.IsOpenAIOAuth() {
-			return true
-		}
-		if !account.IsOpenAIApiKey() {
-			return false
-		}
-		// Compatible model lists often omit modalities. Preserve the known GPT
-		// fallback unless a synced snapshot above explicitly narrows it.
-		return true
+		return account.Platform != PlatformMistral && account.Type == AccountTypeAPIKey &&
+			strings.EqualFold(strings.TrimSpace(upstreamModel), "deepseek-v4-flash-vision-exp")
 	case PlatformGrok:
 		if !isOfficialGrokCodexBaseURL(account.GetGrokBaseURL()) {
 			return false
@@ -1363,16 +1356,6 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 	default:
 		return false
 	}
-}
-
-func isOfficialOpenAICodexAccount(account *Account) bool {
-	if account == nil || account.Platform != PlatformOpenAI {
-		return false
-	}
-	if account.IsOpenAIOAuth() {
-		return true
-	}
-	return account.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(account.GetOpenAIBaseURL())
 }
 
 func isGrokCodexImageInputModel(model string) bool {
@@ -1408,9 +1391,10 @@ func BuildDeepSeekCodexModelsManifest(modelIDs []string) ([]byte, error) {
 func mergeConfiguredCodexModelsManifest(
 	body []byte,
 	configuredModels []string,
-	selectedModels []string,
-	filterBySelection bool,
+	group *Group,
+	catalog []Account,
 ) ([]byte, bool, error) {
+	selectedModels, filterBySelection := group.ModelAllowlist.Models, group.ModelAllowlistEnabled()
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, false, err
@@ -1434,7 +1418,8 @@ func mergeConfiguredCodexModelsManifest(
 	changed := false
 	for _, rawModel := range upstreamModels {
 		var descriptor struct {
-			Slug string `json:"slug"`
+			Slug            string          `json:"slug"`
+			InputModalities json.RawMessage `json:"input_modalities"`
 		}
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil || strings.TrimSpace(descriptor.Slug) == "" {
 			if filterBySelection {
@@ -1467,6 +1452,20 @@ func mergeConfiguredCodexModelsManifest(
 			rawModel = visibleModel
 			changed = changed || visibilityChanged
 		}
+		// OAuth catalogs bypass API-key completion. Apply local policy to the
+		// public slug here, after filtering and before the client ETag is computed.
+		if !bytes.Equal(descriptor.InputModalities, []byte(codexImageInputModalities)) && isOpenAICodexImageInputModel(descriptor.Slug) {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(rawModel, &fields); err != nil {
+				return nil, false, err
+			}
+			fields["input_modalities"] = json.RawMessage(codexImageInputModalities)
+			updated, err := json.Marshal(fields)
+			if err != nil {
+				return nil, false, err
+			}
+			rawModel, changed = updated, true
+		}
 		seen[descriptor.Slug] = struct{}{}
 		merged = append(merged, rawModel)
 	}
@@ -1486,7 +1485,12 @@ func mergeConfiguredCodexModelsManifest(
 		if _, exists := seen[modelID]; exists {
 			continue
 		}
-		rawModel, err := json.Marshal(newConfiguredCodexModelDescriptor(modelID))
+		descriptor := newConfiguredCodexModelDescriptor(modelID)
+		accounts := accountsAllowedInGroupForModel(catalog, &group.ID, modelID)
+		if groupCodexModelSupportsImageInput(PlatformOpenAI, modelID, accounts, nil, true) {
+			descriptor.InputModalities = []string{"text", "image"}
+		}
+		rawModel, err := json.Marshal(descriptor)
 		if err != nil {
 			return nil, false, err
 		}
@@ -2331,7 +2335,8 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	}
 	imageInputModels := make(map[string]bool, len(modelIDs))
 	for _, modelID := range modelIDs {
-		if accountCodexModelSupportsImageInput(account, modelID) {
+		target := codexImageInputTarget(account, modelID, metadataModels[modelID])
+		if accountCodexModelSupportsImageInput(account, target) {
 			imageInputModels[modelID] = true
 		}
 	}
@@ -2348,9 +2353,6 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	return converted
 }
 
-// completeAPIKeyCodexModelsManifestMetadata fills fields omitted by standard
-// OpenAI-compatible /models endpoints. Existing provider metadata always wins;
-// only absent or null values are synthesized.
 // CompleteAPIKeyCodexModelsManifestForClient fills the complete ModelInfo
 // contract immediately before a group-specific API key manifest is returned.
 // The shared upstream cache remains independent from local group policy.
@@ -2543,19 +2545,21 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 
 		completeDescriptor := completeAll || isDeepSeekCodexModel(slug)
-		forceOfficialImage := officialOpenAI && isOpenAICodexImageInputModel(slug)
-		// Preserve upstream detail metadata for GPT-6.2 instead of inferring it from image input.
-		forceOfficialOriginalDetail := forceOfficialImage && normalizeOpenAIGPT62Model(slug) == ""
-		if !completeDescriptor && !forceOfficialImage {
+		// Keep compatible providers' shared source cache independent of local mappings.
+		if !completeDescriptor && !(officialOpenAI && isOpenAICodexImageInputModel(slug)) {
 			continue
 		}
 
+		capabilityModel := slug
+		if account != nil {
+			capabilityModel = account.GetMappedModel(slug)
+		}
+		imageTarget := codexImageInputTarget(account, slug, capabilityModel)
+		forceImage := isOpenAICodexImageInputModel(slug) || (imageTarget != slug && isOpenAICodexImageInputModel(imageTarget))
+		forceOfficialOriginalDetail := officialOpenAI && isOpenAICodexOriginalDetailModel(slug)
 		descriptor := newConfiguredCodexModelDescriptor(slug)
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
-		if accountCodexModelSupportsImageInput(account, slug) {
-			descriptor.InputModalities = []string{"text", "image"}
-		}
-		if forceOfficialImage {
+		if forceImage || accountCodexModelSupportsImageInput(account, imageTarget) {
 			descriptor.InputModalities = []string{"text", "image"}
 		}
 		descriptor.SupportsImageDetailOriginal = forceOfficialOriginalDetail
@@ -2568,10 +2572,6 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			return nil, fmt.Errorf("decode default model %q: %w", slug, err)
 		}
 
-		capabilityModel := slug
-		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
-		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
 		if account != nil && account.IsOpenAI() && shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
@@ -2586,15 +2586,9 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			}
 			modelChanged = merged || modelChanged
 		}
-		if forceOfficialImage {
-			modalities, err := json.Marshal([]string{"text", "image"})
-			if err != nil {
-				return nil, fmt.Errorf("encode input modalities for model %q: %w", slug, err)
-			}
-			if !bytes.Equal(bytes.TrimSpace(model["input_modalities"]), modalities) {
-				model["input_modalities"] = modalities
-				modelChanged = true
-			}
+		if forceImage && !bytes.Equal(bytes.TrimSpace(model["input_modalities"]), []byte(codexImageInputModalities)) {
+			model["input_modalities"] = json.RawMessage(codexImageInputModalities)
+			modelChanged = true
 		}
 		if forceOfficialOriginalDetail {
 			imageDetailOriginal := json.RawMessage("true")

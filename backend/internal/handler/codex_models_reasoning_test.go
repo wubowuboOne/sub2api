@@ -12,20 +12,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCodexModelsAlwaysAdvertiseAllReasoningLevels(t *testing.T) {
+func TestCodexModelsAlwaysAdvertiseAllReasoningLevelsAndLocalImageInput(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	want := []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 	for _, discovery := range []string{"configured", "scheduled", "pinned", "generated"} {
 		t.Run(discovery, func(t *testing.T) {
 			account := newPinnedCodexAccount(1, service.StatusActive, true, false)
 			group := &service.Group{ID: 191, Platform: service.PlatformOpenAI}
-			const source = `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],"input_modalities":["text","image"],"context_window":123456,"custom_capability":"keep"},{"slug":"custom-coder","default_reasoning_level":"none","supported_reasoning_levels":[]}]}`
+			const source = `{"models":[{"slug":"gpt-6.2-sol","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],"input_modalities":["text"],"context_window":123456,"custom_capability":"keep"},{"slug":"gpt-6.3-astra","input_modalities":["text"]},{"slug":"custom-coder","input_modalities":["text"],"default_reasoning_level":"none","supported_reasoning_levels":[]}]}`
 			if discovery == "configured" || discovery == "generated" {
-				account.Credentials["model_mapping"] = map[string]any{"gpt-6.2-sol": "gpt-6.2-sol", "custom-coder": "upstream-model"}
+				account.Credentials["model_mapping"] = map[string]any{"gpt-6.2-sol": "gpt-6.2-sol", "custom-coder": "upstream-model", "gpt-6.3-astra": "gpt-6.3-astra"}
 				reasoning := false
 				account.SetUpstreamModelMetadataSnapshot(service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{
 					"gpt-6.2-sol":    {ID: "gpt-6.2-sol", Reasoning: &reasoning},
 					"upstream-model": {ID: "upstream-model", Reasoning: &reasoning},
+					"gpt-6.3-astra":  {ID: "gpt-6.3-astra", InputModalities: []string{"text"}},
 				}})
 			}
 			if discovery == "pinned" {
@@ -57,8 +58,16 @@ func TestCodexModelsAlwaysAdvertiseAllReasoningLevels(t *testing.T) {
 				Models []map[string]any `json:"models"`
 			}
 			require.NoError(t, json.Unmarshal(first.Body.Bytes(), &envelope))
-			require.Len(t, envelope.Models, 2)
+			require.Len(t, envelope.Models, 3)
 			for _, model := range envelope.Models {
+				switch model["slug"] {
+				case "gpt-6.3-astra", "gpt-6.2-sol":
+					require.Equal(t, []any{"text", "image"}, model["input_modalities"], model["slug"])
+				case "custom-coder":
+					require.Equal(t, []any{"text"}, model["input_modalities"])
+				default:
+					t.Fatalf("unexpected model %v", model["slug"])
+				}
 				var efforts []string
 				for _, raw := range model["supported_reasoning_levels"].([]any) {
 					level := raw.(map[string]any)
@@ -73,7 +82,6 @@ func TestCodexModelsAlwaysAdvertiseAllReasoningLevels(t *testing.T) {
 				require.Equal(t, "high", model["default_reasoning_level"])
 				require.Equal(t, "keep", model["custom_capability"])
 				require.Equal(t, float64(123456), model["context_window"])
-				require.Equal(t, []any{"text", "image"}, model["input_modalities"])
 			}
 			etag := first.Header().Get("ETag")
 			require.Equal(t, service.CodexModelsManifestETag(first.Body.Bytes()), etag)

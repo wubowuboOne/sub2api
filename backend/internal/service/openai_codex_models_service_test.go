@@ -351,7 +351,7 @@ func TestNewConfiguredCodexModelDescriptorUsesProviderMetadataAndSafeFallback(t 
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, effortsFromConfiguredCodexLevels(gpt56.SupportedReasoningLevels))
 	require.True(t, gpt56.SupportsParallelToolCalls)
 	require.True(t, gpt56.SupportVerbosity)
-	require.Equal(t, []string{"text"}, gpt56.InputModalities)
+	require.Equal(t, []string{"text", "image"}, gpt56.InputModalities)
 	require.Equal(t, int64(872_000), gpt56.MaxContextWindow)
 	require.Equal(t, configuredCodexTruncationPolicy{Mode: "tokens", Limit: 10_000}, gpt56.TruncationPolicy)
 	require.NotNil(t, gpt56.DefaultVerbosity)
@@ -876,7 +876,7 @@ func TestBuildCodexModelsManifestForGroupUsesDeepSeekVisionCapabilities(t *testi
 	}
 }
 
-func TestBuildCodexModelsManifestForGroupPrefersSyncedOpenAIImageCapabilities(t *testing.T) {
+func TestBuildCodexModelsManifestForGroupPrefersLocalOpenAIImageCapabilities(t *testing.T) {
 	t.Parallel()
 
 	newAccount := func(id int64, modalities []string) Account {
@@ -899,12 +899,12 @@ func TestBuildCodexModelsManifestForGroupPrefersSyncedOpenAIImageCapabilities(t 
 		modalities []any
 	}{
 		{
-			name: "explicit text-only snapshot narrows local fallback",
+			name: "explicit text-only snapshot cannot disable local image input",
 			accounts: []Account{
 				newAccount(30, nil),
 				newAccount(31, []string{"text"}),
 			},
-			modalities: []any{"text"},
+			modalities: []any{"text", "image"},
 		},
 		{
 			name: "explicit multimodal snapshot preserves local fallback",
@@ -1204,7 +1204,7 @@ func TestBuildCodexModelsManifestForGroupFallsBackWhenCapabilityLookupFails(t *t
 
 	models := decodeCodexManifestModels(t, body)
 	require.Len(t, models, 2)
-	require.Equal(t, []any{"text"}, models[0]["input_modalities"])
+	require.Equal(t, []any{"text", "image"}, models[0]["input_modalities"])
 	require.Equal(t, []any{"text"}, models[1]["input_modalities"])
 }
 
@@ -2198,7 +2198,7 @@ func TestCompleteAPIKeyCodexModelsManifestForClientPreservesProviderMetadata(t *
 	require.Equal(t, map[string]any{"source": "upstream"}, envelope["metadata"])
 }
 
-func TestCompleteAPIKeyCodexModelsManifestForClientUsesKnownGPTImageFallback(t *testing.T) {
+func TestCompleteAPIKeyCodexModelsManifestForClientEnforcesKnownGPTImageInput(t *testing.T) {
 	t.Parallel()
 
 	svc := &OpenAIGatewayService{}
@@ -2221,7 +2221,7 @@ func TestCompleteAPIKeyCodexModelsManifestForClientUsesKnownGPTImageFallback(t *
 	}
 	require.Equal(t, []any{"text", "image"}, bySlug["gpt-5.6-sol"]["input_modalities"])
 	require.Equal(t, []any{"text"}, bySlug["company-coding-model"]["input_modalities"])
-	require.Equal(t, []any{"text"}, bySlug["gpt-4o"]["input_modalities"])
+	require.Equal(t, []any{"text", "image"}, bySlug["gpt-4o"]["input_modalities"])
 }
 
 // Scenario: 标准 /models 型号列表优先使用已同步账号能力，再使用本地 descriptor 兜底。

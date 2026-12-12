@@ -281,8 +281,11 @@ func projectAccountModelAliases(body []byte, account *Account, group *Group, cod
 			return nil, err
 		}
 		entry[idField], _ = json.Marshal(id)
-		if id != target {
-			entry["display_name"], _ = json.Marshal(id)
+		entry["display_name"], _ = json.Marshal(id)
+		// Preserve the selected account's image capability before the target
+		// name is lost. Other accounts may map this alias to a different model.
+		if codex && (isOpenAICodexImageInputModel(target) || isOpenAICodexImageInputModel(id)) {
+			entry["input_modalities"] = json.RawMessage(codexImageInputModalities)
 		}
 		encoded, err := json.Marshal(entry)
 		if err != nil {
