@@ -2262,6 +2262,62 @@ func (h *OpenAIGatewayHandler) ensureAnthropicErrorResponse(c *gin.Context, stre
 	return true
 }
 
+// Compaction keeps opaque history after earlier call items are pruned from input.
+func hasCompactionContextForUnreferencedCallOutputs(body []byte) bool {
+	input := gjson.GetBytes(body, "input")
+	if !input.IsArray() {
+		return false
+	}
+	type outputReference struct {
+		callID               string
+		hasCompactionContext bool
+	}
+	references := make(map[string]struct{})
+	outputs := make([]outputReference, 0)
+	compactionSeen := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			return true
+		}
+		itemType := strings.TrimSpace(item.Get("type").String())
+		switch itemType {
+		case "compaction":
+			if strings.TrimSpace(item.Get("encrypted_content").String()) != "" {
+				compactionSeen = true
+			}
+		case "item_reference":
+			if id := strings.TrimSpace(item.Get("id").String()); id != "" {
+				references[id] = struct{}{}
+			}
+		default:
+			if isResponsesCallOutputType(itemType) {
+				outputs = append(outputs, outputReference{
+					callID:               strings.TrimSpace(item.Get("call_id").String()),
+					hasCompactionContext: compactionSeen,
+				})
+			}
+		}
+		return true
+	})
+	if len(outputs) == 0 {
+		return false
+	}
+	resolvedByCompaction := false
+	for _, output := range outputs {
+		if output.callID == "" {
+			return false
+		}
+		if _, ok := references[output.callID]; ok {
+			continue
+		}
+		if !output.hasCompactionContext {
+			return false
+		}
+		resolvedByCompaction = true
+	}
+	return resolvedByCompaction
+}
+
 func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context, body []byte, reqLog *zap.Logger) bool {
 	if !gjson.GetBytes(body, `input.#(type=="function_call_output")`).Exists() {
 		return true
@@ -2284,7 +2340,7 @@ func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context,
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "function_call_output requires call_id on HTTP requests; continuation via previous_response_id is only supported on Responses WebSocket v2")
 		return false
 	}
-	if validation.HasItemReferenceForAllCallIDs {
+	if validation.HasItemReferenceForAllCallIDs || hasCompactionContextForUnreferencedCallOutputs(body) {
 		return true
 	}
 
