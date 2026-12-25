@@ -1026,7 +1026,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	))
 
 	// 提前校验 function_call_output 是否具备可关联上下文，避免上游 400。
-	if !h.validateFunctionCallOutputRequest(c, body, reqLog) {
+	// Codex can send ambient agent context as a standalone function_call_output
+	// without call_id. Validate a normalized copy admitted from the immutable
+	// ingress snapshot; preserve the actual body for native upstreams and let
+	// the service apply compatibility conversion at non-native boundaries.
+	validationBody := body
+	if normalizedBody, changed := apicompat.ApplyCodexLegacyContext(c.Request.Context(), body); changed {
+		validationBody = normalizedBody
+		reqLog.Info("openai.codex_untrusted_context_normalized",
+			zap.String("normalization", "validation_only"),
+		)
+	}
+	if !h.validateFunctionCallOutputRequest(c, validationBody, reqLog) {
 		return
 	}
 

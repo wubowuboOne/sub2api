@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -22,6 +24,33 @@ func pageContextRequest(t *testing.T, items ...any) []byte {
 	body, err := json.Marshal(map[string]any{"model": "gpt-5", "input": items})
 	require.NoError(t, err)
 	return body
+}
+
+func TestApplyCodexLegacyContextBeforeFunctionCallOutputValidation(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","namespace":"agent","name":"goal_objective","output":"Keep working on the current objective."},{"type":"message","role":"user","content":"continue"}]}`)
+	ctx := apicompat.WithCodexLegacyContextSource(context.Background(), body)
+	validationBody, changed := apicompat.ApplyCodexLegacyContext(ctx, body)
+	require.True(t, changed)
+	require.Equal(t, "message", gjson.GetBytes(validationBody, "input.0.type").String())
+	require.Contains(t, gjson.GetBytes(validationBody, "input.0.content.0.text").String(), "Keep working on the current objective.")
+	require.Equal(t, "function_call_output", gjson.GetBytes(body, "input.0.type").String(), "native upstream body must remain unchanged")
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	require.True(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, validationBody, zap.NewNop()))
+	require.False(t, c.Writer.Written())
+
+	// A real tool result has a call_id and is never admitted as ambient context.
+	realOutput := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","namespace":"agent","name":"goal_objective","call_id":"call_real","output":"tool result"}]}`)
+	realCtx := apicompat.WithCodexLegacyContextSource(context.Background(), realOutput)
+	unchanged, changed := apicompat.ApplyCodexLegacyContext(realCtx, realOutput)
+	require.False(t, changed)
+	require.Equal(t, realOutput, unchanged)
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	require.True(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, unchanged, zap.NewNop()))
+	require.False(t, c.Writer.Written())
 }
 
 func TestNormalizeCodexPageContextFirstMessage(t *testing.T) {
