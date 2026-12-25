@@ -108,6 +108,17 @@ func openAIClientModelFromContext(ctx context.Context, fallback string) string {
 	return strings.TrimSpace(fallback)
 }
 
+// OpenAI API-key accounts use HTTP Responses for this forwarding path. Convert
+// only Codex ambient agent context admitted from the original HTTP ingress;
+// ordinary tool outputs and requests without that provenance remain untouched.
+func normalizeOpenAIAPIKeyCodexLegacyContext(ctx context.Context, account *Account, body []byte) []byte {
+	if account == nil || !account.IsOpenAIApiKey() {
+		return body
+	}
+	normalized, _ := apicompat.ApplyCodexLegacyContext(ctx, body)
+	return normalized
+}
+
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (result *OpenAIForwardResult, resultErr error) {
 	if err := account.ValidateInitialProxy(); err != nil {
@@ -116,6 +127,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, markOpenAIInitialAdmissionError(denyOpenAITurn("group_membership_changed"))
 	}
+	body = normalizeOpenAIAPIKeyCodexLegacyContext(ctx, account, body)
 	portable := OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) &&
 		codexWSAnchorFromContext(ctx) == nil && s.openAIWSAccountReplayPayloadPortable(body)
 	if original, ok := ctx.Value(openAIWSHandshakeClientSourceKey{}).(bool); ok {
