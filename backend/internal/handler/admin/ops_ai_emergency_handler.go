@@ -3,7 +3,6 @@ package admin
 import (
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -79,10 +78,12 @@ func (h *OpsHandler) SearchAIOpsAutoDispatchCandidates(c *gin.Context) {
 			return
 		}
 	}
-	groupID, err := strconv.ParseInt(query.Get("group_id"), 10, 64)
+	// group_id remains accepted for cached/legacy clients, but automatic
+	// dispatch search is always global and never applies group filtering.
+	groupID := int64(0)
 	search := strings.TrimSpace(query.Get("q"))
-	if err != nil || groupID <= 0 || len([]rune(search)) == 0 || len([]rune(search)) > 128 {
-		response.BadRequest(c, "A group and account search query are required")
+	if len([]rune(search)) == 0 || len([]rune(search)) > 128 {
+		response.BadRequest(c, "An account search query is required")
 		return
 	}
 	result, err := h.opsService.SearchAIOpsAutoDispatchCandidates(c.Request.Context(), groupID, search)

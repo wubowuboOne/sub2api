@@ -27,6 +27,11 @@ func TestAIOpsAutoDispatchPolicyValidation(t *testing.T) {
 	if !modelIndependent.Valid() {
 		t.Fatal("model-independent automatic policy was rejected")
 	}
+	globalPool := base
+	globalPool.GroupID = 0
+	if !globalPool.Valid() {
+		t.Fatal("global automatic policy was rejected")
+	}
 	tests := []struct {
 		name   string
 		change func(*AIOpsAutoDispatchPolicy)

@@ -45,6 +45,7 @@ func (r *accountRepository) ListAIOpsAutoDispatch(ctx context.Context) ([]servic
 		if json.Unmarshal(listed.config, &p) != nil || !p.Valid() || p.ID != listed.id || p.Revision != listed.revision {
 			return nil, service.ErrAIOpsUnavailable
 		}
+		p.GroupID = 0
 		v := service.AIOpsAutoDispatchSnapshot{Policy: p, State: service.AIOpsAutoDispatchState{Status: "disabled", History: []service.AIOpsAutoDispatchHistory{}}, Probes: []service.AIOpsAutoDispatchProbe{}}
 		var stateRaw []byte
 		stateRows, e := r.sql.QueryContext(ctx, `SELECT data FROM ai_ops_auto_dispatch_states WHERE policy_id=$1`, p.ID)
@@ -88,6 +89,9 @@ func (r *accountRepository) ListAIOpsAutoDispatch(ctx context.Context) ([]servic
 }
 
 func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service.AIOpsAutoDispatchPolicy, actor int64) (service.AIOpsAutoDispatchPolicy, error) {
+	// Group selection was removed from automatic dispatch. Normalize legacy
+	// payloads as global pools before validation, conflict checks, and storage.
+	p.GroupID = 0
 	if !p.Valid() {
 		return p, service.ErrAIOpsBlocked
 	}
@@ -114,7 +118,7 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 			return p, service.ErrAIOpsConflict
 		}
 		var previous service.AIOpsAutoDispatchPolicy
-		if json.Unmarshal(raw, &previous) != nil || previous.GroupID != p.GroupID || previous.Model != p.Model {
+		if json.Unmarshal(raw, &previous) != nil || (p.GroupID != 0 && previous.GroupID != p.GroupID) || previous.Model != p.Model {
 			return p, service.ErrAIOpsConflict
 		}
 		var stateRaw []byte
@@ -129,7 +133,7 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 		}
 	}
 	var duplicateName bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ai_ops_auto_dispatch_policies WHERE group_id=$1 AND model=$2 AND pool_name=$3 AND id<>$4)`, p.GroupID, p.Model, p.Name, p.ID).Scan(&duplicateName); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM ai_ops_auto_dispatch_policies WHERE COALESCE(group_id,0)=$1 AND model=$2 AND pool_name=$3 AND id<>$4)`, p.GroupID, p.Model, p.Name, p.ID).Scan(&duplicateName); err != nil {
 		return p, err
 	}
 	if duplicateName {
@@ -148,11 +152,11 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 		primaryOK := false
 		backupOK := map[int64]bool{}
 		for _, candidate := range candidates {
-			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision && candidate.ConfigEligible && candidate.Type == service.AccountTypeAPIKey {
+			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision {
 				primaryOK = true
 			}
 			for _, backup := range p.Backups {
-				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision && candidate.BackupEligible && candidate.Type == service.AccountTypeAPIKey {
+				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision {
 					backupOK[backup.AccountID] = true
 				}
 			}
@@ -170,7 +174,11 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 	}
 	p.Revision++
 	if p.ID == 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO ai_ops_auto_dispatch_policies(group_id,model,pool_name,revision,config,actor_id) VALUES($1,$2,$3,$4,'{}',$5) RETURNING id`, p.GroupID, p.Model, p.Name, p.Revision, actor).Scan(&p.ID)
+		var groupID any
+		if p.GroupID > 0 {
+			groupID = p.GroupID
+		}
+		err = tx.QueryRowContext(ctx, `INSERT INTO ai_ops_auto_dispatch_policies(group_id,model,pool_name,revision,config,actor_id) VALUES($1,$2,$3,$4,'{}',$5) RETURNING id`, groupID, p.Model, p.Name, p.Revision, actor).Scan(&p.ID)
 		if err != nil {
 			return p, autoDispatchPoolWriteError(err)
 		}
@@ -179,7 +187,11 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 	if err != nil {
 		return p, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE ai_ops_auto_dispatch_policies SET pool_name=$1,revision=$2,config=$3,actor_id=$4,updated_at=NOW() WHERE id=$5`, p.Name, p.Revision, string(raw), actor, p.ID); err != nil {
+	var groupID any
+	if p.GroupID > 0 {
+		groupID = p.GroupID
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE ai_ops_auto_dispatch_policies SET group_id=$1,pool_name=$2,revision=$3,config=$4,actor_id=$5,updated_at=NOW() WHERE id=$6`, groupID, p.Name, p.Revision, string(raw), actor, p.ID); err != nil {
 		return p, autoDispatchPoolWriteError(err)
 	}
 	state, e := loadAutoDispatchState(ctx, tx, p.ID, nil)
@@ -203,7 +215,7 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 
 func autoDispatchPoolWriteError(err error) error {
 	var pgErr *pq.Error
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == "ai_ops_auto_dispatch_policies_scope_pool_name_uidx" {
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && (pgErr.Constraint == "ai_ops_auto_dispatch_policies_scope_pool_name_uidx" || pgErr.Constraint == "ai_ops_auto_dispatch_policies_global_pool_name_uidx") {
 		return service.ErrAIOpsConflict
 	}
 	return err
@@ -254,20 +266,9 @@ func sameAutoDispatchAccounts(a, b service.AIOpsAutoDispatchPolicy) bool {
 }
 
 func autoDispatchCandidates(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDispatchPolicy) ([]service.AIOpsCandidate, error) {
-	var platform, status string
-	var raw []byte
-	var messages bool
-	if err := tx.QueryRowContext(ctx, `SELECT platform,status,COALESCE(model_allowlist,'{}'),allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL FOR SHARE`, p.GroupID).Scan(&platform, &status, &raw, &messages); err != nil {
-		return nil, err
-	}
-	var models service.GroupModelAllowlist
-	if json.Unmarshal(raw, &models) != nil {
-		return nil, service.ErrAIOpsUnavailable
-	}
-	if platform != service.PlatformOpenAI || status != "active" || messages || !models.Allows(p.Model) {
-		return nil, service.ErrAIOpsBlocked
-	}
-	return readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: p.GroupID, Model: p.Model}, platform, true, true, "")
+	// Automatic dispatch pools are account-wide. Group/model settings remain
+	// metadata for legacy policies, but never constrain the selected accounts.
+	return readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{Model: p.Model}, "", false, true, "")
 }
 
 func (r *accountRepository) AIOpsAutoDispatchTick(ctx context.Context, writeEnabled, probeAvailable bool) ([]service.AIOpsAutoDispatchProbeJob, error) {
@@ -625,7 +626,10 @@ func restoreAutoDispatch(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDis
 
 func setAutoDispatchSchedulable(ctx context.Context, tx *sql.Tx, accountID, expected int64, enabled bool) (int64, error) {
 	var next int64
-	err := tx.QueryRowContext(ctx, `UPDATE accounts SET schedulable=$3,updated_at=NOW() WHERE id=$1 AND ai_ops_revision=$2 AND schedulable=$4 AND status='active' AND deleted_at IS NULL RETURNING ai_ops_revision`, accountID, expected, enabled, !enabled).Scan(&next)
+	// The desired state is idempotent: an account may already be enabled or
+	// disabled when a pool is activated/rotated. The revision check still
+	// prevents overwriting an unrelated operator change.
+	err := tx.QueryRowContext(ctx, `UPDATE accounts SET schedulable=$3,updated_at=NOW() WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL RETURNING ai_ops_revision`, accountID, expected, enabled).Scan(&next)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrAIOpsConflict
 	}

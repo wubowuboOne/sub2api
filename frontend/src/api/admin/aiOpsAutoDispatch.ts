@@ -60,8 +60,8 @@ export interface AutoDispatchState {
 export interface AutoDispatchSnapshot { policy: AutoDispatchPolicy; state: AutoDispatchState; probes: AutoDispatchProbe[] }
 
 export const aiOpsAutoDispatchAPI = {
-  async searchCandidates(groupId: number, query: string, signal?: AbortSignal): Promise<{ candidates: FoundationCandidate[]; truncated: boolean }> {
-    return (await apiClient.get('/admin/ops/ai/auto-dispatch/candidates', { params: { group_id: groupId, q: query }, signal })).data
+  async searchCandidates(query: string, signal?: AbortSignal): Promise<{ candidates: FoundationCandidate[]; truncated: boolean }> {
+    return (await apiClient.get('/admin/ops/ai/auto-dispatch/candidates', { params: { q: query }, signal })).data
   },
   async list(signal?: AbortSignal): Promise<{
     items: AutoDispatchSnapshot[]

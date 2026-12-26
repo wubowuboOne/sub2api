@@ -8,22 +8,16 @@
           <label class="text-sm">{{ t('aiOpsAutoDispatch.pool') }}
             <select v-model.number="selectedPolicyId" class="input mt-1 w-full" data-testid="dispatch-pool" @change="selectPool">
               <option :value="0">{{ t('aiOpsAutoDispatch.newPoolPrompt') }}</option>
-              <option v-for="item in policies" :key="item.policy.id" :value="item.policy.id">{{ item.policy.name }} · {{ groupName(item.policy.group_id) }}</option>
+              <option v-for="item in policies" :key="item.policy.id" :value="item.policy.id">{{ item.policy.name }}</option>
             </select>
           </label>
           <button type="button" class="btn btn-secondary" data-testid="dispatch-new-pool" @click="newPool">{{ t('aiOpsAutoDispatch.newPool') }}</button>
         </div>
-        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-          <label class="text-sm">{{ t('aiOpsAutoDispatch.group') }}
-            <select v-model.number="groupId" class="input mt-1 w-full" data-testid="dispatch-group" :disabled="Boolean(editing)" @change="changeGroup"><option :value="0">—</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select>
-          </label>
-          <p class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.modelIndependent') }}</p>
-        </div>
-        <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.scopeWarning') }}</p>
+        <p class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.modelIndependent') }}</p>
         <p v-if="!controlEnabled" class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.controlOff') }}</p>
       </section>
 
-      <template v-if="groupId > 0">
+      <template>
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3 dark:border-dark-700">
             <h2 class="font-semibold">{{ t('aiOpsAutoDispatch.configuration') }}</h2>
@@ -147,14 +141,11 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsPageHeader from '@/components/admin/operations/SmartOpsPageHeader.vue'
 import { useAuthStore } from '@/stores/auth'
-import { getAll } from '@/api/admin/groups'
 import type { FoundationCandidate } from '@/api/admin/aiOpsFoundation'
 import { aiOpsAutoDispatchAPI, type AutoDispatchPolicy, type AutoDispatchSnapshot } from '@/api/admin/aiOpsAutoDispatch'
 
 const { t, te, locale } = useI18n()
 const auth = useAuthStore()
-const groups = ref<{ id: number; name: string }[]>([])
-const groupId = ref(0)
 // Retained only when editing a legacy pool; new pools do not select a model.
 const model = ref('')
 const policies = ref<AutoDispatchSnapshot[]>([])
@@ -195,12 +186,14 @@ let controller: AbortController | undefined
 let pollTimer: ReturnType<typeof setInterval> | undefined
 const searchTimers: Record<'primary' | 'backup', ReturnType<typeof setTimeout> | undefined> = { primary: undefined, backup: undefined }
 const searchControllers: Record<'primary' | 'backup', AbortController | undefined> = { primary: undefined, backup: undefined }
-const scopePolicies = computed(() => policies.value.filter(item => item.policy.group_id === groupId.value))
+const scopePolicies = computed(() => policies.value)
 const currentState = computed(() => policies.value.find(item => item.policy.id === selectedPolicyId.value)?.state)
 const locked = computed(() => Boolean(currentState.value?.failover_at))
-const candidatePool = computed(() => searchedCandidates.value.filter(item => item.group_ids.includes(groupId.value)))
-const primaryCandidates = computed(() => candidatePool.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey'))
-const backupCandidates = computed(() => candidatePool.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey'))
+const candidatePool = computed(() => searchedCandidates.value)
+// Auto-dispatch account pools are intentionally unrestricted by group or candidate flags.
+// The backend still validates identity/revision and runtime account state before switching.
+const primaryCandidates = computed(() => candidatePool.value)
+const backupCandidates = computed(() => candidatePool.value)
 function rememberCandidates(items: FoundationCandidate[]) {
   const byID = new Map<number, FoundationCandidate>()
   for (const candidate of searchedCandidates.value) byID.set(candidate.account_id, candidate)
@@ -233,7 +226,7 @@ function runAccountSearch(lane: 'primary' | 'backup', raw: string) {
   const setResults = lane === 'primary' ? (items: FoundationCandidate[]) => { primarySearchCandidates.value = items } : (items: FoundationCandidate[]) => { backupSearchCandidates.value = items }
   setResults([])
   setTruncated(false)
-  if (!groupId.value || !query) {
+  if (!query) {
     setState('idle')
     return
   }
@@ -244,7 +237,7 @@ function runAccountSearch(lane: 'primary' | 'backup', raw: string) {
     if (request.signal.aborted) return
     setState('loading')
     try {
-      const result = await aiOpsAutoDispatchAPI.searchCandidates(groupId.value, query, request.signal)
+      const result = await aiOpsAutoDispatchAPI.searchCandidates(query, request.signal)
       if (!alive || request.signal.aborted) return
       rememberCandidates(result.candidates)
       setResults(result.candidates)
@@ -267,12 +260,12 @@ function onBackupSearchInput(event: Event) {
   backupSearch.value = value
   runAccountSearch('backup', value)
 }
-const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey'))
-const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
+const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value)
+const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
 const filteredBackupCandidates = computed(() => availableBackupCandidates.value)
 const selectedBackupAccounts = computed(() => backupIds.value.map(id => ({ account_id: id, name: candidatePool.value.find(account => account.account_id === id)?.name ?? '' })))
 const valid = computed(() => {
-  if (!poolName.value.trim() || poolName.value.length > 80 || !groupId.value || (enabled.value && (!primaryId.value || backupIds.value.length === 0))) return false
+  if (!poolName.value.trim() || poolName.value.length > 80 || (enabled.value && (!primaryId.value || backupIds.value.length === 0))) return false
   if (enabled.value && !primaryCandidates.value.some(account => account.account_id === primaryId.value) && primaryId.value !== editing.value?.primary.account_id) return false
   return backupIds.value.every(id => (backupCandidates.value.some(account => account.account_id === id) || id === editing.value?.backups.find(item => item.account_id === id)?.account_id) && id !== primaryId.value)
 })
@@ -288,7 +281,6 @@ function accountName(id: number): string {
   const item = candidatePool.value.find(candidate => candidate.account_id === id)
   return item ? `${item.name} #${id}` : `#${id}`
 }
-function groupName(id: number): string { return groups.value.find(item => item.id === id)?.name ?? `#${id}` }
 function errorCategoryLabel(category: string): string {
   const key = `channelMonitorV2.errorCategories.${category}`
   return te(key) ? t(key) : category
@@ -375,12 +367,6 @@ function resetSearches() {
   backupSearch.value = ''
   searchedCandidates.value = []
 }
-function changeGroup() {
-  resetSearches()
-  primaryId.value = 0
-  backupIds.value = []
-  saved.value = false
-}
 function newPool() {
   selectedPolicyId.value = 0
   model.value = ''
@@ -396,7 +382,6 @@ async function selectPool() {
     newPool()
     return
   }
-  groupId.value = selected.policy.group_id
   model.value = selected.policy.model
   resetSearches()
   applyPolicy(selected)
@@ -408,7 +393,7 @@ async function save() {
     id: old?.id ?? 0,
     revision: old?.revision ?? 0,
     name: poolName.value.trim(),
-    group_id: groupId.value,
+    group_id: 0,
     model: model.value,
     mode: enabled.value ? 'automatic' : 'disabled',
     primary: { account_id: primaryId.value, revision: locked.value ? old?.primary.revision ?? -1 : candidatePool.value.find(item => item.account_id === primaryId.value)?.revision ?? old?.primary.revision ?? -1 },
@@ -444,8 +429,7 @@ onMounted(async () => {
   pollTimer = setInterval(() => { void pollStatus() }, 15000)
   controller = new AbortController()
   try {
-    const [list] = await Promise.all([getAll(undefined, controller.signal), loadMeta(controller.signal)])
-    if (alive && !controller.signal.aborted) groups.value = list
+    await loadMeta(controller.signal)
   } catch {
     if (alive) error.value = t('aiOpsAutoDispatch.loadFailed')
   }

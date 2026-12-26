@@ -116,8 +116,17 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
  (COALESCE(c.ai_paused,false) OR EXISTS(SELECT 1 FROM account_performance_monitors m WHERE m.account_id=a.id AND (m.paused OR m.config->>'enabled'='true'))),
  EXISTS(SELECT 1 FROM account_schedulable_timers t WHERE t.account_id=a.id AND t.status='pending'),
  EXISTS(SELECT 1 FROM scheduled_test_plans t WHERE t.account_id=a.id AND t.pelican_config->'quality' IS NOT NULL)
- FROM accounts a JOIN account_groups ag ON ag.account_id=a.id AND ag.group_id=$1 LEFT JOIN ai_ops_controls c ON c.account_id=a.id
+ FROM accounts a
+ LEFT JOIN LATERAL (
+     SELECT ag.group_id,ag.allowed_models
+     FROM account_groups ag
+     WHERE ag.account_id=a.id AND ($1=0 OR ag.group_id=$1)
+     ORDER BY ag.priority,ag.group_id
+     LIMIT 1
+ ) ag ON TRUE
+ LEFT JOIN ai_ops_controls c ON c.account_id=a.id
 	WHERE a.deleted_at IS NULL
+	 AND ($1=0 OR ag.group_id IS NOT NULL)
 	 AND ($2='' OR strpos(lower(a.name),lower($2))>0 OR strpos(a.id::text,$2)>0)
 	 ORDER BY CASE WHEN $2<>'' AND (a.id::text=$2 OR lower(a.name)=lower($2)) THEN 0
 	               WHEN $2<>'' AND left(lower(a.name),length(lower($2)))=lower($2) THEN 1 ELSE 2 END,
@@ -140,14 +149,16 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 			return nil, service.ErrAIOpsUnavailable
 		}
 		a.AutoPauseOnExpired = true
-		a.AccountGroups = []service.AccountGroup{{AccountID: a.ID, GroupID: scope.GroupID, AllowedModels: allowed}}
+		if scope.GroupID > 0 {
+			a.AccountGroups = []service.AccountGroup{{AccountID: a.ID, GroupID: scope.GroupID, AllowedModels: allowed}}
+		}
 		v.ID = a.ID
 		v.Name = a.Name
 		v.Platform = a.Platform
 		v.Type = a.Type
 		v.Schedulable = a.Schedulable
 		v.Reasons = []string{}
-		v.ModelSupported = a.Platform == platform && (scope.Model == "" || (groupAllowed && a.IsModelSupportedInGroup(&scope.GroupID, scope.Model)))
+		v.ModelSupported = platform == "" || (a.Platform == platform && (scope.Model == "" || (groupAllowed && a.IsModelSupportedInGroup(&scope.GroupID, scope.Model))))
 		if !v.ModelSupported {
 			v.Reasons = append(v.Reasons, "model_not_supported")
 		}
@@ -206,13 +217,16 @@ func (r *accountRepository) SearchAIOpsAutoDispatchCandidates(ctx context.Contex
 	if _, err = tx.ExecContext(ctx, `SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='1s'; SET LOCAL work_mem='8MB'`); err != nil {
 		return out, err
 	}
-	var platform, status string
-	var messages bool
-	if err = tx.QueryRowContext(ctx, `SELECT platform,status,allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL`, groupID).Scan(&platform, &status, &messages); err != nil {
-		return out, err
-	}
-	if platform != service.PlatformOpenAI || status != "active" || messages {
-		return out, service.ErrAIOpsBlocked
+	platform := ""
+	if groupID > 0 {
+		var status string
+		var messages bool
+		if err = tx.QueryRowContext(ctx, `SELECT platform,status,allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL`, groupID).Scan(&platform, &status, &messages); err != nil {
+			return out, err
+		}
+		if platform != service.PlatformOpenAI || status != "active" || messages {
+			return out, service.ErrAIOpsBlocked
+		}
 	}
 	out.Candidates, err = readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: groupID}, platform, true, false, query)
 	if err != nil {

@@ -78,8 +78,10 @@ func TestAutoDispatchAccountsInUseIgnoresInactiveFailoverTimestamp(t *testing.T)
 }
 
 func TestAutoDispatchPoolWriteErrorMapsDuplicateNameConflict(t *testing.T) {
-	err := autoDispatchPoolWriteError(&pq.Error{Code: "23505", Constraint: "ai_ops_auto_dispatch_policies_scope_pool_name_uidx"})
-	require.ErrorIs(t, err, service.ErrAIOpsConflict)
+	for _, constraint := range []string{"ai_ops_auto_dispatch_policies_scope_pool_name_uidx", "ai_ops_auto_dispatch_policies_global_pool_name_uidx"} {
+		err := autoDispatchPoolWriteError(&pq.Error{Code: "23505", Constraint: constraint})
+		require.ErrorIs(t, err, service.ErrAIOpsConflict)
+	}
 	other := &pq.Error{Code: "23505", Constraint: "some_other_unique_index"}
 	require.Same(t, other, autoDispatchPoolWriteError(other))
 }

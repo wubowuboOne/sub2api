@@ -31,7 +31,7 @@ type AIOpsAutoDispatchPolicy struct {
 }
 
 func (p AIOpsAutoDispatchPolicy) Valid() bool {
-	if p.GroupID <= 0 || (p.Model != "" && !aiOpsModelName.MatchString(p.Model)) || p.ID < 0 || p.Revision < 0 || strings.TrimSpace(p.Name) != p.Name || len([]rune(p.Name)) == 0 || len([]rune(p.Name)) > 80 {
+	if p.GroupID < 0 || (p.Model != "" && !aiOpsModelName.MatchString(p.Model)) || p.ID < 0 || p.Revision < 0 || strings.TrimSpace(p.Name) != p.Name || len([]rune(p.Name)) == 0 || len([]rune(p.Name)) > 80 {
 		return false
 	}
 	if p.Mode != "disabled" && p.Mode != "automatic" {

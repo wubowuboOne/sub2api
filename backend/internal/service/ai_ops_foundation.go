@@ -77,9 +77,12 @@ type AIOpsAutoDispatchCandidateSearchRepository interface {
 
 func (s *OpsService) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, query string) (AIOpsAutoDispatchCandidateSearchResult, error) {
 	query = strings.TrimSpace(query)
-	if s == nil || groupID <= 0 || len([]rune(query)) == 0 || len([]rune(query)) > 128 {
+	if s == nil || len([]rune(query)) == 0 || len([]rune(query)) > 128 {
 		return AIOpsAutoDispatchCandidateSearchResult{}, ErrAIOpsBlocked
 	}
+	// The automatic dispatch UI is account-wide. Keep the parameter in the
+	// interface for compatibility, but never let callers restore group scope.
+	groupID = 0
 	repo, ok := s.accountRepo.(AIOpsAutoDispatchCandidateSearchRepository)
 	if !ok {
 		return AIOpsAutoDispatchCandidateSearchResult{}, ErrAIOpsUnavailable

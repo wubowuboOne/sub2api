@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import AIOpsAutoDispatchView from '../AIOpsAutoDispatchView.vue'
-import { getAll } from '@/api/admin/groups'
 import type { FoundationCandidate } from '@/api/admin/aiOpsFoundation'
 import { aiOpsAutoDispatchAPI, type AutoDispatchPolicy, type AutoDispatchSnapshot } from '@/api/admin/aiOpsAutoDispatch'
 
@@ -9,7 +8,6 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: true }) }))
 vi.mock('@/components/layout/AppLayout.vue', () => ({ default: { template: '<main><slot /></main>' } }))
 vi.mock('@/components/admin/operations/SmartOpsPageHeader.vue', () => ({ default: { props: ['title', 'description'], template: '<header><h1>{{ title }}</h1><p>{{ description }}</p></header>' } }))
 vi.mock('vue-i18n', async () => ({ ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'), useI18n: () => ({ t: (key: string) => key, te: (key: string) => key.startsWith('channelMonitorV2.errorCategories'), locale: { value: 'en' } }) }))
-vi.mock('@/api/admin/groups', () => ({ getAll: vi.fn() }))
 vi.mock('@/api/admin/aiOpsAutoDispatch', () => ({ aiOpsAutoDispatchAPI: { list: vi.fn(), save: vi.fn(), searchCandidates: vi.fn() } }))
 
 const categories = ['content_policy', 'authentication', 'context_limit', 'invalid_request', 'model_unsupported', 'group_access', 'quota_or_balance', 'account_pool_unavailable', 'rate_or_capacity', 'timeout', 'transport_or_stream', 'upstream_forbidden', 'not_found', 'client_cancelled', 'upstream_5xx', 'internal', 'other']
@@ -30,6 +28,7 @@ const candidates: FoundationCandidate[] = [
   { account_id: 2, name: 'Backup', platform: 'openai', type: 'apikey', revision: 1, schedulable: false, model_supported: true, config_eligible: false, backup_eligible: true, reasons: [], group_ids: [7, 8] },
   { account_id: 3, name: 'Backup C', platform: 'openai', type: 'apikey', revision: 1, schedulable: false, model_supported: true, config_eligible: false, backup_eligible: true, reasons: [], group_ids: [7] },
   { account_id: 4, name: 'Shared-group Primary', platform: 'openai', type: 'apikey', revision: 1, schedulable: true, model_supported: true, config_eligible: true, backup_eligible: false, reasons: [], group_ids: [7, 8] },
+  { account_id: 5, name: 'Unrestricted OAuth', platform: 'anthropic', type: 'oauth', revision: 1, schedulable: false, model_supported: false, config_eligible: false, backup_eligible: false, reasons: ['account_not_active'], group_ids: [] },
 ]
 
 async function settleSearch() {
@@ -40,13 +39,12 @@ async function settleSearch() {
 describe('AIOpsAutoDispatchView pool configuration', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(getAll).mockResolvedValue([{ id: 7, name: 'Test group' }] as never)
     vi.mocked(aiOpsAutoDispatchAPI.list).mockResolvedValue({
       items: [snapshot(policy(1, 'Pool one')), snapshot(policy(2, 'Pool two'))], control_enabled: true,
       error_categories: categories, error_ignore_templates: [{ id: 'none', categories: [] }, { id: 'channel_monitor_v2_default', categories: ignored }],
     })
     vi.mocked(aiOpsAutoDispatchAPI.save).mockImplementation(async value => ({ ...value, id: 3, revision: 1 }))
-    vi.mocked(aiOpsAutoDispatchAPI.searchCandidates).mockImplementation(async (_groupID, query) => ({
+    vi.mocked(aiOpsAutoDispatchAPI.searchCandidates).mockImplementation(async (query) => ({
       candidates: candidates.filter(item => `${item.name} ${item.account_id}`.toLowerCase().includes(query.toLowerCase())),
       truncated: false,
     }))
@@ -59,20 +57,22 @@ describe('AIOpsAutoDispatchView pool configuration', () => {
     expect(wrapper.get('[data-testid="dispatch-pool"]').text()).toContain('Pool two')
 
     await wrapper.get('[data-testid="dispatch-new-pool"]').trigger('click')
-    await wrapper.get('[data-testid="dispatch-group"]').setValue('7')
     expect(wrapper.find('[data-testid="dispatch-model"]').exists()).toBe(false)
     await wrapper.get('[data-testid="dispatch-pool-name"]').setValue('Pool three')
     await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Primary')
     expect(wrapper.get('[data-testid="dispatch-primary-search"]').element).toBeTruthy()
     expect(wrapper.text()).toContain('aiOpsAutoDispatch.searchLoading')
     await settleSearch()
-    expect(aiOpsAutoDispatchAPI.searchCandidates).toHaveBeenCalledWith(7, 'Primary', expect.any(AbortSignal))
+    expect(aiOpsAutoDispatchAPI.searchCandidates).toHaveBeenCalledWith('Primary', expect.any(AbortSignal))
     expect(wrapper.text()).toContain('aiOpsAutoDispatch.searchResultCount')
     expect(wrapper.find('[data-testid="dispatch-primary-option-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="dispatch-primary-option-2"]').exists()).toBe(false)
     await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Shared-group')
     await settleSearch()
     expect(wrapper.find('[data-testid="dispatch-primary-option-4"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Unrestricted')
+    await settleSearch()
+    expect(wrapper.find('[data-testid="dispatch-primary-option-5"]').exists()).toBe(true)
     await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Primary')
     await settleSearch()
     await wrapper.get('[data-testid="dispatch-primary-option-1"]').trigger('click')
@@ -118,7 +118,7 @@ describe('AIOpsAutoDispatchView pool configuration', () => {
     await flushPromises()
 
     expect(aiOpsAutoDispatchAPI.save).toHaveBeenCalledWith(expect.objectContaining({
-      id: 0, name: 'Pool three', group_id: 7, model: '', ignored_error_categories: expect.arrayContaining(ignored),
+      id: 0, name: 'Pool three', group_id: 0, model: '', ignored_error_categories: expect.arrayContaining(ignored),
       primary: expect.objectContaining({ account_id: 1 }), backups: [expect.objectContaining({ account_id: 3 }), expect.objectContaining({ account_id: 2 })],
     }))
     wrapper.unmount()
