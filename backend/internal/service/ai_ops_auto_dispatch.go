@@ -16,7 +16,7 @@ type AIOpsAutoDispatchPolicy struct {
 	Revision                int64                      `json:"revision"`
 	Name                    string                     `json:"name"`
 	GroupID                 int64                      `json:"group_id"`
-	Model                   string                     `json:"model"`
+	Model                   string                     `json:"model"` // Empty for account-based pools; recovery probes use the account test default.
 	Mode                    string                     `json:"mode"`
 	Primary                 AIOpsAutoDispatchAccount   `json:"primary"`
 	Backups                 []AIOpsAutoDispatchAccount `json:"backups"`
@@ -31,7 +31,7 @@ type AIOpsAutoDispatchPolicy struct {
 }
 
 func (p AIOpsAutoDispatchPolicy) Valid() bool {
-	if p.GroupID <= 0 || !aiOpsModelName.MatchString(p.Model) || p.ID < 0 || p.Revision < 0 || strings.TrimSpace(p.Name) != p.Name || len([]rune(p.Name)) == 0 || len([]rune(p.Name)) > 80 {
+	if p.GroupID <= 0 || (p.Model != "" && !aiOpsModelName.MatchString(p.Model)) || p.ID < 0 || p.Revision < 0 || strings.TrimSpace(p.Name) != p.Name || len([]rune(p.Name)) == 0 || len([]rune(p.Name)) > 80 {
 		return false
 	}
 	if p.Mode != "disabled" && p.Mode != "automatic" {

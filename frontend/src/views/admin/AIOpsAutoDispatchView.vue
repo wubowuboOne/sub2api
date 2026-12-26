@@ -8,25 +8,22 @@
           <label class="text-sm">{{ t('aiOpsAutoDispatch.pool') }}
             <select v-model.number="selectedPolicyId" class="input mt-1 w-full" data-testid="dispatch-pool" @change="selectPool">
               <option :value="0">{{ t('aiOpsAutoDispatch.newPoolPrompt') }}</option>
-              <option v-for="item in policies" :key="item.policy.id" :value="item.policy.id">{{ item.policy.name }} · {{ groupName(item.policy.group_id) }} · {{ item.policy.model }}</option>
+              <option v-for="item in policies" :key="item.policy.id" :value="item.policy.id">{{ item.policy.name }} · {{ groupName(item.policy.group_id) }}</option>
             </select>
           </label>
           <button type="button" class="btn btn-secondary" data-testid="dispatch-new-pool" @click="newPool">{{ t('aiOpsAutoDispatch.newPool') }}</button>
         </div>
-        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+        <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
           <label class="text-sm">{{ t('aiOpsAutoDispatch.group') }}
-            <select v-model.number="groupId" class="input mt-1 w-full" data-testid="dispatch-group" :disabled="Boolean(editing)"><option :value="0">—</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select>
+            <select v-model.number="groupId" class="input mt-1 w-full" data-testid="dispatch-group" :disabled="Boolean(editing)" @change="changeGroup"><option :value="0">—</option><option v-for="group in groups" :key="group.id" :value="group.id">{{ group.name }}</option></select>
           </label>
-          <label class="text-sm">{{ t('aiOpsAutoDispatch.model') }}
-            <input v-model.trim="model" class="input mt-1 w-full" maxlength="128" data-testid="dispatch-model" :disabled="Boolean(editing)" />
-          </label>
-          <button type="button" class="btn btn-secondary" :disabled="loading || !groupId || !model" data-testid="dispatch-load" @click="loadScope">{{ t('aiOpsAutoDispatch.load') }}</button>
+          <p class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.modelIndependent') }}</p>
         </div>
         <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.scopeWarning') }}</p>
         <p v-if="!controlEnabled" class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.controlOff') }}</p>
       </section>
 
-      <template v-if="foundation">
+      <template v-if="groupId > 0">
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3 dark:border-dark-700">
             <h2 class="font-semibold">{{ t('aiOpsAutoDispatch.configuration') }}</h2>
@@ -39,39 +36,46 @@
             </label>
             <div class="text-sm">
               <label class="text-sm">{{ t('aiOpsAutoDispatch.primary') }}
-                <input v-model.trim="primarySearch" type="search" class="input mt-1 w-full" data-testid="dispatch-primary-search" :placeholder="t('aiOpsAutoDispatch.searchAccounts')" :disabled="locked" />
+                <input v-model="primarySearch" type="search" class="input mt-1 w-full" data-testid="dispatch-primary-search" :placeholder="t('aiOpsAutoDispatch.searchAccounts')" :disabled="locked" @input="onPrimarySearchInput" />
               </label>
+              <p v-if="primarySearchState === 'debouncing' || primarySearchState === 'loading'" class="mt-1 text-xs text-primary-600" role="status" aria-live="polite">{{ t('aiOpsAutoDispatch.searchLoading') }}</p>
+              <p v-else-if="primarySearchState === 'error'" class="mt-1 text-xs text-red-600" role="alert">{{ t('aiOpsAutoDispatch.searchFailed') }}</p>
+              <p v-else-if="primarySearchState === 'done' && filteredPrimaryCandidates.length" class="mt-1 text-xs text-gray-500" role="status" aria-live="polite">{{ t('aiOpsAutoDispatch.searchResultCount', { count: filteredPrimaryCandidates.length }) }}</p>
+              <p v-else-if="!primarySearch.trim()" class="mt-1 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.searchNeedQuery') }}</p>
               <p v-if="primarySearchTruncated" class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.searchTruncated') }}</p>
               <div class="mt-2 max-h-56 space-y-1 overflow-y-auto rounded border border-gray-200 p-2 dark:border-dark-700" role="listbox" :aria-label="t('aiOpsAutoDispatch.primary')">
                 <button v-for="account in filteredPrimaryCandidates" :key="account.account_id" type="button" role="option" :aria-selected="primaryId === account.account_id" :data-testid="`dispatch-primary-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :class="primaryId === account.account_id ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300' : ''" :disabled="locked" @click="primaryId = account.account_id">
                   <span class="min-w-0 truncate">{{ account.name }} #{{ account.account_id }}</span>
                   <span v-if="primaryId === account.account_id" class="ml-2 text-xs">{{ t('aiOpsAutoDispatch.selected') }}</span>
                 </button>
-                <p v-if="!filteredPrimaryCandidates.length" class="px-2 py-3 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
+                <p v-if="primarySearchState === 'done' && !filteredPrimaryCandidates.length" class="px-2 py-3 text-xs text-gray-500">{{ primarySearchCandidates.length ? t('aiOpsAutoDispatch.searchNoEligibleAccounts') : t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
               </div>
               <p class="mt-1 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.selectedPrimary') }}: {{ primaryId ? accountName(primaryId) : '—' }}</p>
             </div>
             <div class="text-sm">
               <p class="mb-2">{{ t('aiOpsAutoDispatch.backups') }}</p>
-              <input v-model.trim="backupSearch" type="search" class="input mb-2 w-full" data-testid="dispatch-backup-search" :placeholder="t('aiOpsAutoDispatch.searchBackupAccounts')" :disabled="locked" />
+              <input v-model="backupSearch" type="search" class="input mb-2 w-full" data-testid="dispatch-backup-search" :placeholder="t('aiOpsAutoDispatch.searchBackupAccounts')" :disabled="locked" @input="onBackupSearchInput" />
               <p v-if="!backupSearch.trim()" class="mb-2 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.searchBackupHint') }}</p>
+              <p v-if="backupSearchState === 'debouncing' || backupSearchState === 'loading'" class="mb-2 text-xs text-primary-600" role="status" aria-live="polite">{{ t('aiOpsAutoDispatch.searchLoading') }}</p>
+              <p v-else-if="backupSearchState === 'error'" class="mb-2 text-xs text-red-600" role="alert">{{ t('aiOpsAutoDispatch.searchFailed') }}</p>
+              <p v-else-if="backupSearchState === 'done' && filteredBackupCandidates.length" class="mb-2 text-xs text-gray-500" role="status" aria-live="polite">{{ t('aiOpsAutoDispatch.searchResultCount', { count: filteredBackupCandidates.length }) }}</p>
               <p v-if="backupSearchTruncated" class="mb-2 text-xs text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.searchTruncated') }}</p>
               <div v-if="backupSearch.trim()" class="mb-3 max-h-48 space-y-1 overflow-y-auto rounded border border-gray-200 p-2 dark:border-dark-700" role="listbox" :aria-label="t('aiOpsAutoDispatch.searchBackupAccounts')">
                 <button v-for="account in filteredBackupCandidates" :key="account.account_id" type="button" role="option" :data-testid="`dispatch-backup-search-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :disabled="locked" @click="addBackup(account.account_id)">
                   <span class="min-w-0 truncate">{{ account.name }} #{{ account.account_id }}</span>
                   <span class="ml-2 text-xs text-primary-600 dark:text-primary-300">{{ t('aiOpsAutoDispatch.addBackup') }}</span>
                 </button>
-                <p v-if="!filteredBackupCandidates.length" class="px-2 py-2 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
+                <p v-if="backupSearchState === 'done' && !filteredBackupCandidates.length" class="px-2 py-2 text-xs text-gray-500">{{ backupSearchCandidates.length ? t('aiOpsAutoDispatch.searchNoEligibleAccounts') : t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
               </div>
               <p class="mb-2 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.backupSelectedCount', { count: backupIds.length }) }}</p>
               <div class="max-h-56 space-y-2 overflow-y-auto rounded border border-gray-200 p-3 dark:border-dark-700" data-testid="dispatch-backup-added-list">
                 <div v-for="account in selectedBackupAccounts" :key="account.account_id" class="flex items-center gap-2">
-                  <span class="min-w-0 flex-1 truncate">{{ account.name }} #{{ account.account_id }}</span>
+                  <span class="min-w-0 flex-1 truncate">{{ account.name ? `${account.name} #${account.account_id}` : `#${account.account_id}` }}</span>
                   <button type="button" class="btn btn-secondary btn-sm" :aria-label="t('aiOpsAutoDispatch.removeBackup')" :title="t('aiOpsAutoDispatch.removeBackup')" :data-testid="`dispatch-backup-remove-${account.account_id}`" :disabled="locked" @click="removeBackup(account.account_id)">{{ t('aiOpsAutoDispatch.removeBackup') }}</button>
                   <button type="button" class="btn btn-secondary btn-sm" :aria-label="t('aiOpsAutoDispatch.moveUp')" :title="t('aiOpsAutoDispatch.moveUp')" :data-testid="`dispatch-backup-up-${account.account_id}`" :disabled="locked || backupIds.indexOf(account.account_id) <= 0" @click="moveBackup(account.account_id, -1)"><span class="i-lucide-arrow-up size-4" aria-hidden="true" /></button>
                   <button type="button" class="btn btn-secondary btn-sm" :aria-label="t('aiOpsAutoDispatch.moveDown')" :title="t('aiOpsAutoDispatch.moveDown')" :data-testid="`dispatch-backup-down-${account.account_id}`" :disabled="locked || backupIds.indexOf(account.account_id) < 0 || backupIds.indexOf(account.account_id) >= backupIds.length - 1" @click="moveBackup(account.account_id, 1)"><span class="i-lucide-arrow-down size-4" aria-hidden="true" /></button>
                 </div>
-                <p v-if="!selectedBackupAccounts.length" class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.noBackups') }}</p>
+                <p v-if="!backupIds.length" class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.noBackups') }}</p>
               </div>
             </div>
           </div>
@@ -138,21 +142,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsPageHeader from '@/components/admin/operations/SmartOpsPageHeader.vue'
 import { useAuthStore } from '@/stores/auth'
 import { getAll } from '@/api/admin/groups'
-import { aiOpsFoundationAPI, type Foundation, type FoundationCandidate } from '@/api/admin/aiOpsFoundation'
+import type { FoundationCandidate } from '@/api/admin/aiOpsFoundation'
 import { aiOpsAutoDispatchAPI, type AutoDispatchPolicy, type AutoDispatchSnapshot } from '@/api/admin/aiOpsAutoDispatch'
 
 const { t, te, locale } = useI18n()
 const auth = useAuthStore()
 const groups = ref<{ id: number; name: string }[]>([])
 const groupId = ref(0)
+// Retained only when editing a legacy pool; new pools do not select a model.
 const model = ref('')
-const foundation = ref<Foundation | null>(null)
 const policies = ref<AutoDispatchSnapshot[]>([])
 const selectedPolicyId = ref(0)
 const poolName = ref('')
@@ -161,7 +165,6 @@ const ignoreTemplates = ref<{ id: string; categories: string[] }[]>([])
 const ignoreTemplateId = ref('none')
 const ignoredErrorCategories = ref<string[]>([])
 const controlEnabled = ref(false)
-const loading = ref(false)
 const saving = ref(false)
 const saved = ref(false)
 const consent = ref(false)
@@ -172,6 +175,11 @@ const backupIds = ref<number[]>([])
 const primarySearch = ref('')
 const backupSearch = ref('')
 const searchedCandidates = ref<FoundationCandidate[]>([])
+const primarySearchCandidates = ref<FoundationCandidate[]>([])
+const backupSearchCandidates = ref<FoundationCandidate[]>([])
+type SearchState = 'idle' | 'debouncing' | 'loading' | 'done' | 'error'
+const primarySearchState = ref<SearchState>('idle')
+const backupSearchState = ref<SearchState>('idle')
 const primarySearchTruncated = ref(false)
 const backupSearchTruncated = ref(false)
 const errorRatePercent = ref(30)
@@ -185,58 +193,86 @@ const editing = ref<AutoDispatchPolicy | null>(null)
 let alive = true
 let controller: AbortController | undefined
 let pollTimer: ReturnType<typeof setInterval> | undefined
-const scopePolicies = computed(() => policies.value.filter(item => item.policy.group_id === groupId.value && item.policy.model === model.value))
+const searchTimers: Record<'primary' | 'backup', ReturnType<typeof setTimeout> | undefined> = { primary: undefined, backup: undefined }
+const searchControllers: Record<'primary' | 'backup', AbortController | undefined> = { primary: undefined, backup: undefined }
+const scopePolicies = computed(() => policies.value.filter(item => item.policy.group_id === groupId.value))
 const currentState = computed(() => policies.value.find(item => item.policy.id === selectedPolicyId.value)?.state)
 const locked = computed(() => Boolean(currentState.value?.failover_at))
-const candidatePool = computed(() => {
-  if (!foundation.value || foundation.value.scope.group_id !== groupId.value || foundation.value.scope.model !== model.value) return []
-  const byID = new Map<number, FoundationCandidate>()
-  for (const candidate of foundation.value?.candidates ?? []) byID.set(candidate.account_id, candidate)
-  for (const candidate of searchedCandidates.value) byID.set(candidate.account_id, candidate)
-  return [...byID.values()]
-})
+const candidatePool = computed(() => searchedCandidates.value.filter(item => item.group_ids.includes(groupId.value)))
 const primaryCandidates = computed(() => candidatePool.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
 const backupCandidates = computed(() => candidatePool.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
-function matchesAccountSearch(account: { name: string; account_id: number }, query: string): boolean {
-  const normalized = query.trim().toLocaleLowerCase()
-  return !normalized || `${account.name} ${account.account_id}`.toLocaleLowerCase().includes(normalized)
-}
 function rememberCandidates(items: FoundationCandidate[]) {
   const byID = new Map<number, FoundationCandidate>()
   for (const candidate of searchedCandidates.value) byID.set(candidate.account_id, candidate)
   for (const candidate of items) byID.set(candidate.account_id, candidate)
   searchedCandidates.value = [...byID.values()]
 }
-function watchAccountSearch(search: typeof primarySearch, truncated: typeof primarySearchTruncated) {
-  return watch([search, groupId, model, foundation], ([raw, currentGroupID, currentModel, currentFoundation], _previous, onCleanup) => {
-    const query = raw.trim()
-    truncated.value = false
-    if (!query || !currentFoundation || currentFoundation.scope.group_id !== currentGroupID || currentFoundation.scope.model !== currentModel) return
-    const request = new AbortController()
-    const timer = setTimeout(() => {
-      void aiOpsAutoDispatchAPI.searchCandidates(currentGroupID, currentModel, query, request.signal).then(result => {
-        if (request.signal.aborted) return
-        rememberCandidates(result.candidates)
-        truncated.value = result.truncated
-      }).catch(() => {
-        if (!request.signal.aborted) error.value = t('aiOpsAutoDispatch.loadFailed')
-      })
-    }, 180)
-    onCleanup(() => {
-      clearTimeout(timer)
-      request.abort()
-    })
-  })
+function stopAccountSearch(lane: 'primary' | 'backup') {
+  if (searchTimers[lane]) clearTimeout(searchTimers[lane])
+  searchTimers[lane] = undefined
+  searchControllers[lane]?.abort()
+  searchControllers[lane] = undefined
 }
-const stopPrimarySearch = watchAccountSearch(primarySearch, primarySearchTruncated)
-const stopBackupSearch = watchAccountSearch(backupSearch, backupSearchTruncated)
-const filteredPrimaryCandidates = computed(() => primaryCandidates.value.filter(account => matchesAccountSearch(account, primarySearch.value)))
-const availableBackupCandidates = computed(() => backupCandidates.value.filter(account => account.account_id !== primaryId.value && !backupIds.value.includes(account.account_id)))
-const filteredBackupCandidates = computed(() => availableBackupCandidates.value.filter(account => matchesAccountSearch(account, backupSearch.value)))
-const selectedBackupAccounts = computed(() => backupIds.value.map(id => backupCandidates.value.find(account => account.account_id === id)).filter((account): account is NonNullable<typeof account> => Boolean(account)))
+function clearSearchLane(lane: 'primary' | 'backup') {
+  stopAccountSearch(lane)
+  if (lane === 'primary') {
+    primarySearchCandidates.value = []
+    primarySearchState.value = 'idle'
+    primarySearchTruncated.value = false
+  } else {
+    backupSearchCandidates.value = []
+    backupSearchState.value = 'idle'
+    backupSearchTruncated.value = false
+  }
+}
+function runAccountSearch(lane: 'primary' | 'backup', raw: string) {
+  stopAccountSearch(lane)
+  const query = raw.trim()
+  const setState = lane === 'primary' ? (value: SearchState) => { primarySearchState.value = value } : (value: SearchState) => { backupSearchState.value = value }
+  const setTruncated = lane === 'primary' ? (value: boolean) => { primarySearchTruncated.value = value } : (value: boolean) => { backupSearchTruncated.value = value }
+  const setResults = lane === 'primary' ? (items: FoundationCandidate[]) => { primarySearchCandidates.value = items } : (items: FoundationCandidate[]) => { backupSearchCandidates.value = items }
+  setResults([])
+  setTruncated(false)
+  if (!groupId.value || !query) {
+    setState('idle')
+    return
+  }
+  const request = new AbortController()
+  searchControllers[lane] = request
+  setState('debouncing')
+  searchTimers[lane] = setTimeout(async () => {
+    if (request.signal.aborted) return
+    setState('loading')
+    try {
+      const result = await aiOpsAutoDispatchAPI.searchCandidates(groupId.value, query, request.signal)
+      if (!alive || request.signal.aborted) return
+      rememberCandidates(result.candidates)
+      setResults(result.candidates)
+      setTruncated(result.truncated)
+      setState('done')
+    } catch {
+      if (!alive || request.signal.aborted) return
+      setResults([])
+      setState('error')
+    }
+  }, 180)
+}
+function onPrimarySearchInput(event: Event) {
+  const value = (event.currentTarget as HTMLInputElement).value
+  primarySearch.value = value
+  runAccountSearch('primary', value)
+}
+function onBackupSearchInput(event: Event) {
+  const value = (event.currentTarget as HTMLInputElement).value
+  backupSearch.value = value
+  runAccountSearch('backup', value)
+}
+const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
+const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1 && item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
+const filteredBackupCandidates = computed(() => availableBackupCandidates.value)
+const selectedBackupAccounts = computed(() => backupIds.value.map(id => ({ account_id: id, name: candidatePool.value.find(account => account.account_id === id)?.name ?? '' })))
 const valid = computed(() => {
-  if (!poolName.value.trim() || poolName.value.length > 80 || !groupId.value || !model.value || !foundation.value || (enabled.value && (!primaryId.value || backupIds.value.length === 0))) return false
-  if (foundation.value.scope.group_id !== groupId.value || foundation.value.scope.model !== model.value) return false
+  if (!poolName.value.trim() || poolName.value.length > 80 || !groupId.value || (enabled.value && (!primaryId.value || backupIds.value.length === 0))) return false
   if (enabled.value && !primaryCandidates.value.some(account => account.account_id === primaryId.value) && primaryId.value !== editing.value?.primary.account_id) return false
   return backupIds.value.every(id => (backupCandidates.value.some(account => account.account_id === id) || id === editing.value?.backups.find(item => item.account_id === id)?.account_id) && id !== primaryId.value)
 })
@@ -249,7 +285,7 @@ function formatTime(value?: string): string {
 function stateText(value: string): string { const key = `aiOpsAutoDispatch.states.${value}`; return te(key) ? t(key) : value }
 function eventText(value: string): string { const key = `aiOpsAutoDispatch.events.${value}`; return te(key) ? t(key) : value }
 function accountName(id: number): string {
-  const item = foundation.value?.candidates.find(candidate => candidate.account_id === id)
+  const item = candidatePool.value.find(candidate => candidate.account_id === id)
   return item ? `${item.name} #${id}` : `#${id}`
 }
 function groupName(id: number): string { return groups.value.find(item => item.id === id)?.name ?? `#${id}` }
@@ -305,6 +341,7 @@ function addBackup(id: number) {
   if (locked.value || id === primaryId.value || backupIds.value.includes(id)) return
   backupIds.value = [...backupIds.value, id]
   backupSearch.value = ''
+  clearSearchLane('backup')
 }
 function removeBackup(id: number) {
   if (locked.value) return
@@ -320,7 +357,7 @@ async function loadMeta(signal: AbortSignal) {
   if (!ignoreTemplates.value.some(item => item.id === ignoreTemplateId.value)) ignoreTemplateId.value = 'none'
 }
 async function pollStatus() {
-  if (!alive || !foundation.value) return
+  if (!alive) return
   try {
     const result = await aiOpsAutoDispatchAPI.list()
     if (alive) {
@@ -331,33 +368,23 @@ async function pollStatus() {
     if (alive) error.value = t('aiOpsAutoDispatch.loadFailed')
   }
 }
-async function loadScope() {
-  if (!groupId.value || !model.value) return
-  controller?.abort()
-  controller = new AbortController()
-  const current = controller
-  loading.value = true
+function resetSearches() {
+  clearSearchLane('primary')
+  clearSearchLane('backup')
+  primarySearch.value = ''
+  backupSearch.value = ''
   searchedCandidates.value = []
-  primarySearchTruncated.value = false
-  backupSearchTruncated.value = false
-  error.value = ''
+}
+function changeGroup() {
+  resetSearches()
+  primaryId.value = 0
+  backupIds.value = []
   saved.value = false
-  consent.value = false
-  try {
-    const [nextFoundation] = await Promise.all([aiOpsFoundationAPI.read(groupId.value, model.value, 15, current.signal), loadMeta(current.signal)])
-    if (!alive || current.signal.aborted) return
-    foundation.value = nextFoundation
-    applyPolicy(selectedPolicyId.value ? policies.value.find(item => item.policy.id === selectedPolicyId.value) : undefined)
-  } catch {
-    if (alive && !current.signal.aborted) error.value = t('aiOpsAutoDispatch.loadFailed')
-  } finally {
-    if (alive && !current.signal.aborted) loading.value = false
-  }
 }
 function newPool() {
   selectedPolicyId.value = 0
-  primarySearch.value = ''
-  backupSearch.value = ''
+  model.value = ''
+  resetSearches()
   applyPolicy()
   consent.value = false
   saved.value = false
@@ -371,7 +398,8 @@ async function selectPool() {
   }
   groupId.value = selected.policy.group_id
   model.value = selected.policy.model
-  await loadScope()
+  resetSearches()
+  applyPolicy(selected)
 }
 async function save() {
   if (!valid.value || !consent.value || locked.value) return
@@ -383,8 +411,8 @@ async function save() {
     group_id: groupId.value,
     model: model.value,
     mode: enabled.value ? 'automatic' : 'disabled',
-    primary: { account_id: primaryId.value, revision: locked.value ? old?.primary.revision ?? -1 : foundation.value?.candidates.find(item => item.account_id === primaryId.value)?.revision ?? old?.primary.revision ?? -1 },
-    backups: backupIds.value.map(id => ({ account_id: id, revision: locked.value ? old?.backups.find(item => item.account_id === id)?.revision ?? -1 : foundation.value?.candidates.find(item => item.account_id === id)?.revision ?? old?.backups.find(item => item.account_id === id)?.revision ?? -1 })),
+    primary: { account_id: primaryId.value, revision: locked.value ? old?.primary.revision ?? -1 : candidatePool.value.find(item => item.account_id === primaryId.value)?.revision ?? old?.primary.revision ?? -1 },
+    backups: backupIds.value.map(id => ({ account_id: id, revision: locked.value ? old?.backups.find(item => item.account_id === id)?.revision ?? -1 : candidatePool.value.find(item => item.account_id === id)?.revision ?? old?.backups.find(item => item.account_id === id)?.revision ?? -1 })),
     error_rate_percent: errorRatePercent.value,
     window_minutes: windowMinutes.value,
     min_samples: minSamples.value,
@@ -402,7 +430,8 @@ async function save() {
     if (!alive) return
     selectedPolicyId.value = result.id
     editing.value = result
-    await loadScope()
+    model.value = result.model
+    await loadMeta(new AbortController().signal)
     saved.value = true
   } catch {
     if (alive) error.value = t('aiOpsAutoDispatch.saveFailed')
@@ -421,5 +450,5 @@ onMounted(async () => {
     if (alive) error.value = t('aiOpsAutoDispatch.loadFailed')
   }
 })
-onBeforeUnmount(() => { alive = false; controller?.abort(); stopPrimarySearch(); stopBackupSearch(); if (pollTimer) clearInterval(pollTimer) })
+onBeforeUnmount(() => { alive = false; controller?.abort(); clearSearchLane('primary'); clearSearchLane('backup'); if (pollTimer) clearInterval(pollTimer) })
 </script>

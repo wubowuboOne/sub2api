@@ -67,6 +67,13 @@ func (h *OpsHandler) SearchAIOpsAutoDispatchCandidates(c *gin.Context) {
 			response.BadRequest(c, "Unknown account search parameter")
 			return
 		}
+		if key == "model" {
+			if len(values) != 1 {
+				response.BadRequest(c, "Account search parameters require one value")
+				return
+			}
+			continue // Accepted for compatibility with cached clients; search is model-independent.
+		}
 		if len(values) != 1 || values[0] == "" {
 			response.BadRequest(c, "Account search parameters require one non-empty value")
 			return
@@ -74,11 +81,11 @@ func (h *OpsHandler) SearchAIOpsAutoDispatchCandidates(c *gin.Context) {
 	}
 	groupID, err := strconv.ParseInt(query.Get("group_id"), 10, 64)
 	search := strings.TrimSpace(query.Get("q"))
-	if err != nil || groupID <= 0 || query.Get("model") == "" || len([]rune(search)) == 0 || len([]rune(search)) > 128 {
-		response.BadRequest(c, "A group, model and account search query are required")
+	if err != nil || groupID <= 0 || len([]rune(search)) == 0 || len([]rune(search)) > 128 {
+		response.BadRequest(c, "A group and account search query are required")
 		return
 	}
-	result, err := h.opsService.SearchAIOpsAutoDispatchCandidates(c.Request.Context(), groupID, query.Get("model"), search)
+	result, err := h.opsService.SearchAIOpsAutoDispatchCandidates(c.Request.Context(), groupID, search)
 	if err != nil {
 		aiOpsControlError(c, err)
 		return

@@ -147,7 +147,7 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 		v.Type = a.Type
 		v.Schedulable = a.Schedulable
 		v.Reasons = []string{}
-		v.ModelSupported = groupAllowed && a.Platform == platform && a.IsModelSupportedInGroup(&scope.GroupID, scope.Model)
+		v.ModelSupported = a.Platform == platform && (scope.Model == "" || (groupAllowed && a.IsModelSupportedInGroup(&scope.GroupID, scope.Model)))
 		if !v.ModelSupported {
 			v.Reasons = append(v.Reasons, "model_not_supported")
 		}
@@ -162,7 +162,7 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 		if !a.IsSchedulable() {
 			v.Reasons = append(v.Reasons, "quota_cooldown_or_expired")
 		}
-		if a.GetModelRateLimitRemainingTime(scope.Model) > 0 {
+		if scope.Model != "" && a.GetModelRateLimitRemainingTime(scope.Model) > 0 {
 			v.Reasons = append(v.Reasons, "model_cooldown")
 		}
 		if controlled || quality || a.Extra["quality_model_isolation"] != nil {
@@ -190,7 +190,7 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 	return out, rows.Err()
 }
 
-func (r *accountRepository) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, model, query string) (service.AIOpsAutoDispatchCandidateSearchResult, error) {
+func (r *accountRepository) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, query string) (service.AIOpsAutoDispatchCandidateSearchResult, error) {
 	out := service.AIOpsAutoDispatchCandidateSearchResult{Candidates: []service.AIOpsCandidate{}}
 	db, ok := r.sql.(aiOpsBeginner)
 	if !ok {
@@ -207,19 +207,14 @@ func (r *accountRepository) SearchAIOpsAutoDispatchCandidates(ctx context.Contex
 		return out, err
 	}
 	var platform, status string
-	var allowed []byte
 	var messages bool
-	if err = tx.QueryRowContext(ctx, `SELECT platform,status,COALESCE(model_allowlist,'{}'),allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL`, groupID).Scan(&platform, &status, &allowed, &messages); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT platform,status,allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL`, groupID).Scan(&platform, &status, &messages); err != nil {
 		return out, err
 	}
-	var groupModels service.GroupModelAllowlist
-	if json.Unmarshal(allowed, &groupModels) != nil {
-		return out, service.ErrAIOpsUnavailable
-	}
-	if platform != service.PlatformOpenAI || status != "active" || messages || !groupModels.Allows(model) {
+	if platform != service.PlatformOpenAI || status != "active" || messages {
 		return out, service.ErrAIOpsBlocked
 	}
-	out.Candidates, err = readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: groupID, Model: model}, platform, true, false, query)
+	out.Candidates, err = readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: groupID}, platform, true, false, query)
 	if err != nil {
 		return service.AIOpsAutoDispatchCandidateSearchResult{}, err
 	}

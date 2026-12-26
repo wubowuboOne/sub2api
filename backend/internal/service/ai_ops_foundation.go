@@ -72,19 +72,19 @@ type AIOpsAutoDispatchCandidateSearchResult struct {
 }
 
 type AIOpsAutoDispatchCandidateSearchRepository interface {
-	SearchAIOpsAutoDispatchCandidates(context.Context, int64, string, string) (AIOpsAutoDispatchCandidateSearchResult, error)
+	SearchAIOpsAutoDispatchCandidates(context.Context, int64, string) (AIOpsAutoDispatchCandidateSearchResult, error)
 }
 
-func (s *OpsService) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, model, query string) (AIOpsAutoDispatchCandidateSearchResult, error) {
+func (s *OpsService) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, query string) (AIOpsAutoDispatchCandidateSearchResult, error) {
 	query = strings.TrimSpace(query)
-	if s == nil || groupID <= 0 || !aiOpsModelName.MatchString(model) || len([]rune(query)) == 0 || len([]rune(query)) > 128 {
+	if s == nil || groupID <= 0 || len([]rune(query)) == 0 || len([]rune(query)) > 128 {
 		return AIOpsAutoDispatchCandidateSearchResult{}, ErrAIOpsBlocked
 	}
 	repo, ok := s.accountRepo.(AIOpsAutoDispatchCandidateSearchRepository)
 	if !ok {
 		return AIOpsAutoDispatchCandidateSearchResult{}, ErrAIOpsUnavailable
 	}
-	return repo.SearchAIOpsAutoDispatchCandidates(ctx, groupID, model, query)
+	return repo.SearchAIOpsAutoDispatchCandidates(ctx, groupID, query)
 }
 
 func (s *OpsService) GetAIOpsFoundation(ctx context.Context, scope AIOpsScope) (AIOpsFoundation, error) {

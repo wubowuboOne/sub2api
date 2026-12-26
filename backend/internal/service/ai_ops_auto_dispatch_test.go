@@ -22,6 +22,11 @@ func TestAIOpsAutoDispatchPolicyValidation(t *testing.T) {
 	if !base.Valid() {
 		t.Fatal("valid multi-backup policy was rejected")
 	}
+	modelIndependent := base
+	modelIndependent.Model = ""
+	if !modelIndependent.Valid() {
+		t.Fatal("model-independent automatic policy was rejected")
+	}
 	tests := []struct {
 		name   string
 		change func(*AIOpsAutoDispatchPolicy)
