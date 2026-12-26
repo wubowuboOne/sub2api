@@ -27,8 +27,9 @@ const snapshot = (value: AutoDispatchPolicy): AutoDispatchSnapshot => ({
 })
 const candidates: FoundationCandidate[] = [
   { account_id: 1, name: 'Primary', platform: 'openai', type: 'apikey', revision: 1, schedulable: true, model_supported: true, config_eligible: true, backup_eligible: false, reasons: [], group_ids: [7] },
-  { account_id: 2, name: 'Backup', platform: 'openai', type: 'apikey', revision: 1, schedulable: false, model_supported: true, config_eligible: false, backup_eligible: true, reasons: [], group_ids: [7] },
+  { account_id: 2, name: 'Backup', platform: 'openai', type: 'apikey', revision: 1, schedulable: false, model_supported: true, config_eligible: false, backup_eligible: true, reasons: [], group_ids: [7, 8] },
   { account_id: 3, name: 'Backup C', platform: 'openai', type: 'apikey', revision: 1, schedulable: false, model_supported: true, config_eligible: false, backup_eligible: true, reasons: [], group_ids: [7] },
+  { account_id: 4, name: 'Shared-group Primary', platform: 'openai', type: 'apikey', revision: 1, schedulable: true, model_supported: true, config_eligible: true, backup_eligible: false, reasons: [], group_ids: [7, 8] },
 ]
 
 async function settleSearch() {
@@ -69,6 +70,11 @@ describe('AIOpsAutoDispatchView pool configuration', () => {
     expect(wrapper.text()).toContain('aiOpsAutoDispatch.searchResultCount')
     expect(wrapper.find('[data-testid="dispatch-primary-option-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="dispatch-primary-option-2"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Shared-group')
+    await settleSearch()
+    expect(wrapper.find('[data-testid="dispatch-primary-option-4"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="dispatch-primary-search"]').setValue('Primary')
+    await settleSearch()
     await wrapper.get('[data-testid="dispatch-primary-option-1"]').trigger('click')
     await wrapper.get('[data-testid="dispatch-backup-search"]').setValue('Primary')
     await settleSearch()

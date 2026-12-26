@@ -199,8 +199,8 @@ const scopePolicies = computed(() => policies.value.filter(item => item.policy.g
 const currentState = computed(() => policies.value.find(item => item.policy.id === selectedPolicyId.value)?.state)
 const locked = computed(() => Boolean(currentState.value?.failover_at))
 const candidatePool = computed(() => searchedCandidates.value.filter(item => item.group_ids.includes(groupId.value)))
-const primaryCandidates = computed(() => candidatePool.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
-const backupCandidates = computed(() => candidatePool.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
+const primaryCandidates = computed(() => candidatePool.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey'))
+const backupCandidates = computed(() => candidatePool.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey'))
 function rememberCandidates(items: FoundationCandidate[]) {
   const byID = new Map<number, FoundationCandidate>()
   for (const candidate of searchedCandidates.value) byID.set(candidate.account_id, candidate)
@@ -267,8 +267,8 @@ function onBackupSearchInput(event: Event) {
   backupSearch.value = value
   runAccountSearch('backup', value)
 }
-const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1))
-const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.group_ids.length === 1 && item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
+const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value.filter(item => (item.config_eligible || item.account_id === editing.value?.primary.account_id) && item.platform === 'openai' && item.type === 'apikey'))
+const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => (item.backup_eligible || editing.value?.backups.some(account => account.account_id === item.account_id)) && item.platform === 'openai' && item.type === 'apikey' && item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
 const filteredBackupCandidates = computed(() => availableBackupCandidates.value)
 const selectedBackupAccounts = computed(() => backupIds.value.map(id => ({ account_id: id, name: candidatePool.value.find(account => account.account_id === id)?.name ?? '' })))
 const valid = computed(() => {

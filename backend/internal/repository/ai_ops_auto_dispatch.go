@@ -148,11 +148,11 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 		primaryOK := false
 		backupOK := map[int64]bool{}
 		for _, candidate := range candidates {
-			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision && candidate.ConfigEligible && candidate.Type == service.AccountTypeAPIKey && len(candidate.GroupIDs) == 1 {
+			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision && candidate.ConfigEligible && candidate.Type == service.AccountTypeAPIKey {
 				primaryOK = true
 			}
 			for _, backup := range p.Backups {
-				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision && candidate.BackupEligible && candidate.Type == service.AccountTypeAPIKey && len(candidate.GroupIDs) == 1 {
+				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision && candidate.BackupEligible && candidate.Type == service.AccountTypeAPIKey {
 					backupOK[backup.AccountID] = true
 				}
 			}
