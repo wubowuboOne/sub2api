@@ -117,7 +117,7 @@ func emergencyCandidates(ctx context.Context, tx *sql.Tx, p service.AIOpsFallbac
 	if platform != service.PlatformOpenAI || status != "active" || messages || !models.Allows(p.Model) {
 		return nil, service.ErrAIOpsBlocked
 	}
-	candidates, err := readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: p.GroupID, Model: p.Model}, platform, true, true)
+	candidates, err := readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: p.GroupID, Model: p.Model}, platform, true, true, "")
 	if len(candidates) > 200 {
 		return nil, service.ErrAIOpsBlocked
 	}

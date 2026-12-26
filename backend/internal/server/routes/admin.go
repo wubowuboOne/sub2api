@@ -278,6 +278,7 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		ops.GET("/ai/fallback-policy", h.Admin.Ops.GetAIOpsFallback)
 		ops.PUT("/ai/fallback-policy", h.Admin.Ops.SaveAIOpsFallback)
 		ops.GET("/ai/auto-dispatch", h.Admin.Ops.GetAIOpsAutoDispatch)
+		ops.GET("/ai/auto-dispatch/candidates", h.Admin.Ops.SearchAIOpsAutoDispatchCandidates)
 		ops.PUT("/ai/auto-dispatch", h.Admin.Ops.SaveAIOpsAutoDispatch)
 		ops.GET("/ai/incidents", h.Admin.Ops.GetAIOpsIncidents)
 		ops.POST("/ai/investigations", h.Admin.Ops.InvestigateAIOpsIncident)

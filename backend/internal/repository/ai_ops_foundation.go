@@ -83,7 +83,7 @@ func (r *accountRepository) AIOpsFoundation(ctx context.Context, scope service.A
 		out.Requests = out.Requests[:50]
 		out.Sources["requests"] = "truncated"
 	}
-	candidates, err := readAIOpsFoundationCandidates(ctx, tx, scope, out.Platform, status == "active" && groupModels.Allows(scope.Model), false)
+	candidates, err := readAIOpsFoundationCandidates(ctx, tx, scope, out.Platform, status == "active" && groupModels.Allows(scope.Model), false, "")
 	if err != nil {
 		return out, err
 	}
@@ -100,10 +100,14 @@ func (r *accountRepository) AIOpsFoundation(ctx context.Context, scope service.A
 	return out, tx.Commit()
 }
 
-func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope service.AIOpsScope, platform string, groupAllowed, lock bool) ([]service.AIOpsCandidate, error) {
+func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope service.AIOpsScope, platform string, groupAllowed, lock bool, searchTerms ...string) ([]service.AIOpsCandidate, error) {
 	suffix := ""
 	if lock {
 		suffix = " FOR UPDATE OF a"
+	}
+	search := ""
+	if len(searchTerms) > 0 {
+		search = searchTerms[0]
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT a.id,a.name,a.platform,a.type,a.status,a.schedulable,a.ai_ops_revision,
  a.expires_at,a.rate_limit_reset_at,a.overload_until,a.temp_unschedulable_until,a.parent_account_id,
@@ -113,7 +117,11 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
  EXISTS(SELECT 1 FROM account_schedulable_timers t WHERE t.account_id=a.id AND t.status='pending'),
  EXISTS(SELECT 1 FROM scheduled_test_plans t WHERE t.account_id=a.id AND t.pelican_config->'quality' IS NOT NULL)
  FROM accounts a JOIN account_groups ag ON ag.account_id=a.id AND ag.group_id=$1 LEFT JOIN ai_ops_controls c ON c.account_id=a.id
- WHERE a.deleted_at IS NULL ORDER BY a.id LIMIT 201`+suffix, scope.GroupID)
+	WHERE a.deleted_at IS NULL
+	 AND ($2='' OR strpos(lower(a.name),lower($2))>0 OR strpos(a.id::text,$2)>0)
+	 ORDER BY CASE WHEN $2<>'' AND (a.id::text=$2 OR lower(a.name)=lower($2)) THEN 0
+	               WHEN $2<>'' AND left(lower(a.name),length(lower($2)))=lower($2) THEN 1 ELSE 2 END,
+	          a.id LIMIT 201`+suffix, scope.GroupID, search)
 	if err != nil {
 		return nil, err
 	}
@@ -180,4 +188,44 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+func (r *accountRepository) SearchAIOpsAutoDispatchCandidates(ctx context.Context, groupID int64, model, query string) (service.AIOpsAutoDispatchCandidateSearchResult, error) {
+	out := service.AIOpsAutoDispatchCandidateSearchResult{Candidates: []service.AIOpsCandidate{}}
+	db, ok := r.sql.(aiOpsBeginner)
+	if !ok {
+		return out, service.ErrAIOpsUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.ExecContext(ctx, `SET LOCAL statement_timeout='8s'; SET LOCAL lock_timeout='1s'; SET LOCAL work_mem='8MB'`); err != nil {
+		return out, err
+	}
+	var platform, status string
+	var allowed []byte
+	var messages bool
+	if err = tx.QueryRowContext(ctx, `SELECT platform,status,COALESCE(model_allowlist,'{}'),allow_messages_dispatch FROM groups WHERE id=$1 AND deleted_at IS NULL`, groupID).Scan(&platform, &status, &allowed, &messages); err != nil {
+		return out, err
+	}
+	var groupModels service.GroupModelAllowlist
+	if json.Unmarshal(allowed, &groupModels) != nil {
+		return out, service.ErrAIOpsUnavailable
+	}
+	if platform != service.PlatformOpenAI || status != "active" || messages || !groupModels.Allows(model) {
+		return out, service.ErrAIOpsBlocked
+	}
+	out.Candidates, err = readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: groupID, Model: model}, platform, true, false, query)
+	if err != nil {
+		return service.AIOpsAutoDispatchCandidateSearchResult{}, err
+	}
+	if len(out.Candidates) > 200 {
+		out.Candidates = out.Candidates[:200]
+		out.Truncated = true
+	}
+	return out, tx.Commit()
 }

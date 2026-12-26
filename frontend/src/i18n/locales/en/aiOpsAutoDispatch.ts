@@ -25,6 +25,7 @@ export default {
   selectedPrimary: 'Current preferred account',
   backupSelectedCount: '{count} backup accounts added',
   noMatchingAccounts: 'No matching accounts.',
+  searchTruncated: 'More than 200 accounts matched. Add more of the name or full ID to narrow the results.',
   moveUp: 'Move up',
   moveDown: 'Move down',
   errorRate: 'Account error-rate threshold',

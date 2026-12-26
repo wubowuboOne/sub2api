@@ -1,13 +1,17 @@
 package admin
 
 import (
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"net/http"
-	"time"
 )
 
 func (h *OpsHandler) GetAIOpsFallback(c *gin.Context) {
@@ -47,6 +51,39 @@ func (h *OpsHandler) GetAIOpsAutoDispatch(c *gin.Context) {
 		"error_categories":       service.ChannelMonitorV2ErrorCategories,
 		"error_ignore_templates": service.AIOpsAutoDispatchErrorIgnoreTemplates(),
 	})
+}
+
+func (h *OpsHandler) SearchAIOpsAutoDispatchCandidates(c *gin.Context) {
+	if !allowAIOpsAdmin(c) {
+		return
+	}
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		response.BadRequest(c, "Invalid account search parameters")
+		return
+	}
+	for key, values := range query {
+		if key != "group_id" && key != "model" && key != "q" {
+			response.BadRequest(c, "Unknown account search parameter")
+			return
+		}
+		if len(values) != 1 || values[0] == "" {
+			response.BadRequest(c, "Account search parameters require one non-empty value")
+			return
+		}
+	}
+	groupID, err := strconv.ParseInt(query.Get("group_id"), 10, 64)
+	search := strings.TrimSpace(query.Get("q"))
+	if err != nil || groupID <= 0 || query.Get("model") == "" || len([]rune(search)) == 0 || len([]rune(search)) > 128 {
+		response.BadRequest(c, "A group, model and account search query are required")
+		return
+	}
+	result, err := h.opsService.SearchAIOpsAutoDispatchCandidates(c.Request.Context(), groupID, query.Get("model"), search)
+	if err != nil {
+		aiOpsControlError(c, err)
+		return
+	}
+	response.Success(c, result)
 }
 
 func (h *OpsHandler) SaveAIOpsAutoDispatch(c *gin.Context) {

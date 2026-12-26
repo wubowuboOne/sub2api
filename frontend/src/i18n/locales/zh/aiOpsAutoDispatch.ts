@@ -25,6 +25,7 @@ export default {
   selectedPrimary: '当前优先账号',
   backupSelectedCount: '已加入 {count} 个备用账号',
   noMatchingAccounts: '没有匹配的账号。',
+  searchTruncated: '匹配账号较多，仅显示前 200 个；请继续输入名称或完整 ID 缩小范围。',
   moveUp: '上移',
   moveDown: '下移',
   errorRate: '账号错误率阈值',

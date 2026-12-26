@@ -1,4 +1,5 @@
 import { apiClient } from '../client'
+import type { FoundationCandidate } from './aiOpsFoundation'
 
 export interface AutoDispatchAccount { account_id: number; revision: number }
 export interface AutoDispatchPolicy {
@@ -59,6 +60,9 @@ export interface AutoDispatchState {
 export interface AutoDispatchSnapshot { policy: AutoDispatchPolicy; state: AutoDispatchState; probes: AutoDispatchProbe[] }
 
 export const aiOpsAutoDispatchAPI = {
+  async searchCandidates(groupId: number, model: string, query: string, signal?: AbortSignal): Promise<{ candidates: FoundationCandidate[]; truncated: boolean }> {
+    return (await apiClient.get('/admin/ops/ai/auto-dispatch/candidates', { params: { group_id: groupId, model, q: query }, signal })).data
+  },
   async list(signal?: AbortSignal): Promise<{
     items: AutoDispatchSnapshot[]
     control_enabled: boolean

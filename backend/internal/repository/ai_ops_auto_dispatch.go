@@ -267,7 +267,7 @@ func autoDispatchCandidates(ctx context.Context, tx *sql.Tx, p service.AIOpsAuto
 	if platform != service.PlatformOpenAI || status != "active" || messages || !models.Allows(p.Model) {
 		return nil, service.ErrAIOpsBlocked
 	}
-	return readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: p.GroupID, Model: p.Model}, platform, true, true)
+	return readAIOpsFoundationCandidates(ctx, tx, service.AIOpsScope{GroupID: p.GroupID, Model: p.Model}, platform, true, true, "")
 }
 
 func (r *accountRepository) AIOpsAutoDispatchTick(ctx context.Context, writeEnabled, probeAvailable bool) ([]service.AIOpsAutoDispatchProbeJob, error) {
