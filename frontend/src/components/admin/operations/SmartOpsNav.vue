@@ -54,6 +54,7 @@ const items = computed((): SmartOpsNavItem[] => [
   ...(adminSettingsStore.requestCaptureEnabled ? [{ path: '/admin/request-captures', label: 'admin.requestCapture.title' }] : []),
   ...(authStore.isAdmin ? [
     { path: '/admin/ai-ops', label: 'aiOps.title', noticeId: NEW_FEATURE_NOTICES.aiOpsCodex },
+    { path: '/admin/ai-ops/auto-dispatch', label: 'aiOpsAutoDispatch.title' },
     ...(!authStore.isSimpleMode ? [{ path: '/admin/usage-discount', label: 'usageDiscount.title', noticeId: NEW_FEATURE_NOTICES.usageDiscountPreview }] : []),
     { path: '/admin/load-balancer', label: 'loadBalancer.title', noticeId: NEW_FEATURE_NOTICES.loadBalancer },
   ] : []),

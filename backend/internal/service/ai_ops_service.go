@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -74,6 +75,9 @@ func (s *OpsService) StartAIOpsController(ctx context.Context) {
 				}
 			}
 			emergencyCancel()
+			dispatchCtx, dispatchCancel := context.WithTimeout(workerCtx, 10*time.Second)
+			s.runAIOpsAutoDispatchTick(dispatchCtx)
+			dispatchCancel()
 			if !s.AIOpsControlEnabled() || time.Since(lastLegacyTick) < time.Minute {
 				continue
 			}
@@ -136,6 +140,82 @@ func (s *OpsService) SetAIOpsProbeRunner(tests *AccountTestService) {
 			return false, ErrAIOpsBlocked
 		}
 		return err == nil && strings.TrimSpace(answer) == "OK", err
+	}
+	s.aiOpsAutoDispatchProbeRunner = func(ctx context.Context, id int64, model string) (bool, *int64, error) {
+		ctx, stop := context.WithCancel(ctx)
+		defer stop()
+		account, err := tests.accountRepo.GetByID(ctx, id)
+		if err != nil || account == nil || account.Platform != PlatformOpenAI || account.Type != AccountTypeAPIKey || account.IsShadow() || account.IsExcelBPSEnabled() || account.IsSIWCEnabled() || account.IsExcelOAuth() || account.HasManagedOpenAIConnections() {
+			return false, nil, ErrAIOpsBlocked
+		}
+		ctx = context.WithValue(ctx, aiOpsRecoveryProbeKey{}, true)
+		w := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: stop}
+		c, _ := gin.CreateTestContext(w)
+		c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
+		err = tests.TestAccountConnection(c, id, model, "Reply with exactly OK. Do not use tools or add any other text.", AccountTestModeDefault)
+		answer, message := parseTestSSEOutput(w.Body.String())
+		var firstToken *int64
+		complete := false
+		for _, line := range strings.Split(w.Body.String(), "\n") {
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			var event TestEvent
+			if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &event) != nil {
+				continue
+			}
+			if event.Type == "test_complete" {
+				complete = event.Success
+			}
+			if event.Type == "timing" && event.Timing != nil && event.Timing.FirstContent.DurationMS != nil {
+				ms := int64(*event.Timing.FirstContent.DurationMS)
+				firstToken = &ms
+			}
+		}
+		if w.overflow || message != "" {
+			return false, firstToken, ErrAIOpsBlocked
+		}
+		return err == nil && complete && strings.TrimSpace(answer) == "OK", firstToken, err
+	}
+}
+
+func (s *OpsService) runAIOpsAutoDispatchTick(ctx context.Context) {
+	repo, err := s.AIOpsAutoDispatchRepository()
+	if err != nil {
+		return
+	}
+	s.aiOpsMu.Lock()
+	runner := s.aiOpsAutoDispatchProbeRunner
+	parent := s.aiOpsContext
+	stopping := s.aiOpsStopping
+	s.aiOpsMu.Unlock()
+	if stopping || parent == nil {
+		return
+	}
+	jobs, err := repo.AIOpsAutoDispatchTick(ctx, s.AIOpsControlEnabled(), runner != nil)
+	if err != nil {
+		slog.Warn("AI auto-dispatch cycle incomplete")
+	}
+	if runner == nil || ctx.Err() != nil || parent.Err() != nil {
+		return
+	}
+	for _, job := range jobs {
+		job := job
+		s.aiOpsProbeWG.Add(1)
+		go func() {
+			defer s.aiOpsProbeWG.Done()
+			probeCtx, cancel := context.WithTimeout(parent, time.Minute)
+			defer cancel()
+			passed, firstToken, probeErr := runner(probeCtx, job.AccountID, job.Model)
+			if probeErr != nil || probeCtx.Err() != nil {
+				passed = false
+			}
+			finishCtx, finishCancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer finishCancel()
+			if err := repo.CompleteAIOpsAutoDispatchProbe(finishCtx, job, passed, firstToken); err != nil {
+				slog.Warn("AI auto-dispatch probe outcome unresolved")
+			}
+		}()
 	}
 }
 

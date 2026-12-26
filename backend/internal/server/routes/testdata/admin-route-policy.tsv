@@ -385,6 +385,8 @@ GET	/api/v1/admin/ops/advanced-settings	read	admin	none	false	true	-
 PUT	/api/v1/admin/ops/advanced-settings	write	admin	none	false	true	-
 GET	/api/v1/admin/ops/ai/actions	read	admin	none	false	true	-
 POST	/api/v1/admin/ops/ai/actions/:id/rollback	write	admin	none	false	true	-
+GET	/api/v1/admin/ops/ai/auto-dispatch	read	admin	none	false	true	-
+PUT	/api/v1/admin/ops/ai/auto-dispatch	write	admin	none	false	true	-
 GET	/api/v1/admin/ops/ai/fallback-policy	read	admin	none	false	true	-
 PUT	/api/v1/admin/ops/ai/fallback-policy	write	admin	none	false	true	-
 GET	/api/v1/admin/ops/ai/foundation	read	admin	none	false	true	-

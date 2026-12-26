@@ -43,17 +43,18 @@ type OpsRuntimeSettingsRefreshHealth struct {
 
 // OpsService provides ingestion and query APIs for the Ops monitoring module.
 type OpsService struct {
-	aiOpsMu            sync.Mutex
-	aiOpsCancel        context.CancelFunc
-	aiOpsDone          chan struct{}
-	aiOpsProbeRunner   func(context.Context, int64, string, string) (bool, error)
-	aiOpsProbeWG       sync.WaitGroup
-	aiOpsContext       context.Context
-	aiOpsStopping      bool
-	autoConfigObserver func(AccountConcurrencyResult)
-	opsRepo            OpsRepository
-	settingRepo        SettingRepository
-	cfg                *config.Config
+	aiOpsMu                      sync.Mutex
+	aiOpsCancel                  context.CancelFunc
+	aiOpsDone                    chan struct{}
+	aiOpsProbeRunner             func(context.Context, int64, string, string) (bool, error)
+	aiOpsAutoDispatchProbeRunner func(context.Context, int64, string) (bool, *int64, error)
+	aiOpsProbeWG                 sync.WaitGroup
+	aiOpsContext                 context.Context
+	aiOpsStopping                bool
+	autoConfigObserver           func(AccountConcurrencyResult)
+	opsRepo                      OpsRepository
+	settingRepo                  SettingRepository
+	cfg                          *config.Config
 
 	accountRepo AccountRepository
 	userRepo    UserRepository

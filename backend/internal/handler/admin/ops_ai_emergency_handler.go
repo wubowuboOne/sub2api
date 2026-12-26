@@ -26,6 +26,59 @@ func (h *OpsHandler) GetAIOpsFallback(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"items": policies, "control_enabled": h.opsService.AIOpsControlEnabled()})
 }
+
+func (h *OpsHandler) GetAIOpsAutoDispatch(c *gin.Context) {
+	if !allowAIOps(c) {
+		return
+	}
+	repo, err := h.opsService.AIOpsAutoDispatchRepository()
+	if err != nil {
+		aiOpsControlError(c, err)
+		return
+	}
+	items, err := repo.ListAIOpsAutoDispatch(c.Request.Context())
+	if err != nil {
+		aiOpsControlError(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"items":                  items,
+		"control_enabled":        h.opsService.AIOpsControlEnabled(),
+		"error_categories":       service.ChannelMonitorV2ErrorCategories,
+		"error_ignore_templates": service.AIOpsAutoDispatchErrorIgnoreTemplates(),
+	})
+}
+
+func (h *OpsHandler) SaveAIOpsAutoDispatch(c *gin.Context) {
+	if !allowAIOps(c) {
+		return
+	}
+	var p service.AIOpsAutoDispatchPolicy
+	if !aiOpsDecode(c, &p, 16384) {
+		return
+	}
+	if !p.Valid() {
+		response.BadRequest(c, "Invalid automatic dispatch scope or thresholds")
+		return
+	}
+	if p.Mode == "automatic" && !h.opsService.AIOpsControlEnabled() {
+		aiOpsControlError(c, service.ErrAIOpsUnavailable)
+		return
+	}
+	repo, err := h.opsService.AIOpsAutoDispatchRepository()
+	if err != nil {
+		aiOpsControlError(c, err)
+		return
+	}
+	p, err = repo.SaveAIOpsAutoDispatch(c.Request.Context(), p, aiOpsActor(c))
+	if err != nil {
+		aiOpsControlError(c, err)
+		return
+	}
+	middleware.SetAuditExtra(c, map[string]any{"config_version": p.Revision, "group_id": p.GroupID, "mode": p.Mode, "primary_account_id": p.Primary.AccountID, "backup_count": len(p.Backups)})
+	response.Success(c, p)
+}
+
 func (h *OpsHandler) SaveAIOpsFallback(c *gin.Context) {
 	if !allowAIOps(c) {
 		return

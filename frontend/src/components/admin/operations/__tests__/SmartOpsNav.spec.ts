@@ -15,7 +15,7 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => authFixture.store }))
 
 const smartOpsPaths = ['/admin/lottery', '/admin/auto-config', '/admin/priority-scheduling',
   '/admin/qqbot/overview', '/admin/channel-config', '/admin/account-quality', '/admin/controlled-experiments', '/admin/token-guard-v2', '/admin/pelican-tests', '/admin/group-cache-tests']
-const adminTabs = ['/admin/ai-ops', '/admin/usage-discount', '/admin/load-balancer', '/admin/collaboration', '/admin/oauth-apps']
+const adminTabs = ['/admin/ai-ops', '/admin/ai-ops/auto-dispatch', '/admin/usage-discount', '/admin/load-balancer', '/admin/collaboration', '/admin/oauth-apps']
 
 async function mountAt(path: string) {
   const router = createRouter({
@@ -91,6 +91,13 @@ describe('SmartOpsNav', () => {
     const wrapper = await mountAt(path)
     expect(wrapper.get('a[aria-current="page"]').attributes('href')).toBe(path)
     expect(wrapper.get('a[aria-current="page"]').text()).toBe(label)
+  })
+
+  it('exposes the automatic dispatch page to administrators', async () => {
+    const wrapper = await mountAt('/admin/ai-ops/auto-dispatch')
+    expect(hrefs(wrapper)).toContain('/admin/ai-ops/auto-dispatch')
+    expect(wrapper.get('a[aria-current="page"]').text()).toBe('aiOpsAutoDispatch.title')
+    wrapper.unmount()
   })
 
   it('hides administrator-only entries from observers', async () => {

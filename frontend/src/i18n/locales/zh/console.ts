@@ -36,6 +36,7 @@ import controlledExperiments from './controlledExperiments'
 import accountOps from './accountOps'
 import aiOps from './aiOps'
 import aiOpsFoundation from './aiOpsFoundation'
+import aiOpsAutoDispatch from './aiOpsAutoDispatch'
 import aiOpsControl from './aiOpsControl'
 import openaiRelogin from './openaiRelogin'
 import pelicanTests from './pelicanTests'
@@ -214,6 +215,7 @@ export default {
   accountOps,
   aiOps,
   aiOpsFoundation,
+  aiOpsAutoDispatch,
   aiOpsControl,
   openaiRelogin,
   pelicanTests,
