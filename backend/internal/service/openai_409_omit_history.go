@@ -88,7 +88,7 @@ func (s *OpenAIGatewayService) TryRebuildOpenAI409History(ctx context.Context, c
 		return ctx, body, false, openAIRecoveryDiagnosticError("readable_intent_missing", "readable_intent_missing", r)
 	}
 	if websocket {
-		if err := s.verifyOpenAIToolInputs(ctx, r, body); err != nil {
+		if err := s.verifyOpenAIWSReplayToolInputs(ctx, r, body); err != nil {
 			return ctx, body, false, err
 		}
 	} else {

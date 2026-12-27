@@ -14,6 +14,20 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+func TestOpenAIWSReplayAcceptsCompletedClientToolHistoryWithoutLocalProof(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	r := &openAIAgentRecoveryRequest{userID: 1}
+	body := []byte(`{"input":[{"type":"function_call","call_id":"client_call","name":"lookup","arguments":"{}","status":"completed"},{"type":"function_call_output","call_id":"client_call","output":"completed result"},{"type":"custom_tool_call","call_id":"client_custom","name":"shell","input":"echo done","status":"completed"},{"type":"custom_tool_call_output","call_id":"client_custom","output":"done"}]}`)
+	require.NoError(t, svc.verifyOpenAIWSReplayToolInputs(context.Background(), r, body))
+}
+
+func TestOpenAIWSReplayStillRejectsIncompleteClientToolHistory(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	r := &openAIAgentRecoveryRequest{userID: 1}
+	body := []byte(`{"input":[{"type":"function_call_output","call_id":"missing_call","output":"result"}]}`)
+	require.Error(t, svc.verifyOpenAIWSReplayToolInputs(context.Background(), r, body))
+}
+
 func TestOmitOpenAIHistoricalCiphertextPreservesReadableContext(t *testing.T) {
 	raw := []byte(`{"model":"gpt-5.1","metadata":{"sequence":9007199254740993},"input":[
 	{"type":"agent_message","author":"worker","recipient":"parent","encrypted_content":"OLD_TOP","content":"readable finding"},

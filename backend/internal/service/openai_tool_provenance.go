@@ -567,6 +567,17 @@ func (s *OpenAIGatewayService) verifyOpenAIToolInputs(ctx context.Context, r *op
 	return s.verifyOpenAIToolInputProofs(ctx, r, body, false)
 }
 
+// Client supplied completed function/custom tool history is request data, not
+// a gateway-issued execution grant. Validate its call/result structure, then
+// let the upstream validate the original history. Tool search remains subject
+// to its delivery and catalog proof because it carries callable schemas.
+func (s *OpenAIGatewayService) verifyOpenAIWSReplayToolInputs(ctx context.Context, r *openAIAgentRecoveryRequest, body []byte) error {
+	if _, reason := inspectOpenAIWSCompletedTools(body); reason != "" {
+		return openAIRecoveryDiagnosticError("owner_conflict", reason, r)
+	}
+	return s.verifyOpenAIToolInputProofs(ctx, r, body, true)
+}
+
 // The externally visible code stays stable. Only fixed classifications go
 // to the journal; call IDs, proof bytes and tool contents stay private.
 func openAIToolProvenanceRefusal(ctx context.Context, r *openAIAgentRecoveryRequest, detail string) error {
