@@ -37,8 +37,9 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 		}
 	}
 	if _, ok := c.Get("oauth.principal"); ok {
+		origin := c.GetHeader("Origin")
 		lookup = func(ctx context.Context, token string) (*service.APIKey, error) {
-			p, err := apiKeyService.AppOAuth.Authenticate(ctx, token)
+			p, err := apiKeyService.AppOAuth.AuthenticateGateway(ctx, token, origin)
 			if err != nil || !p.Has("inference:invoke") {
 				return nil, service.ErrAPIKeyNotFound
 			}
@@ -328,7 +329,14 @@ func (w *apiKeyAdmissionWriter) rejectIfLost() bool {
 	if w.rejected {
 		return true
 	}
-	if w.Written() || !service.APIKeySlotLeaseLost(w.ctx) {
+	if !service.APIKeySlotLeaseLost(w.ctx) {
+		return false
+	}
+	// Gin can have written a local capacity error that the outer retry
+	// coordinator has NOT sent. Lease loss must invalidate that certificate
+	// even though replacing Gin's already-written representation is too late.
+	service.APIKeyGroupFailoverFromContext(w.ctx).Close()
+	if w.Written() {
 		return false
 	}
 	w.rejected = true

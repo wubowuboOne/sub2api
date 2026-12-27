@@ -11,8 +11,13 @@ import (
 
 type siteCatalogRepo struct {
 	SubsiteRepository
-	groups []SubsiteGroup
-	status string
+	groups   []SubsiteGroup
+	status   string
+	personal *float64
+}
+
+func (r *siteCatalogRepo) GetUserGroupRate(context.Context, int64, int64, int64) (*float64, error) {
+	return r.personal, nil
 }
 
 func (r *siteCatalogRepo) Get(context.Context, int64) (*Subsite, error) {
@@ -38,13 +43,22 @@ func TestSubsiteCatalogVisibilityBindingAndSalePriceAgree(t *testing.T) {
 	id := int64(9)
 	user := &User{ID: 1, SubsiteID: &id}
 	groups := &siteCatalogGroupRepo{visibilityGroupRepo{groups: []Group{{ID: 5, RateMultiplier: 1}, {ID: 6, RateMultiplier: 1}, {ID: 7, RateMultiplier: 1}}}}
-	sites := &siteCatalogRepo{status: "active", groups: []SubsiteGroup{{GroupID: 5, Enabled: true, PurchaseMultiplier: .7, SellMultiplier: 1.1}, {GroupID: 6, Enabled: false, SellMultiplier: 2}}}
+	groups.groups[0].SubsiteDistributable = true
+	groups.groups[1].SubsiteDistributable = true
+	sites := &siteCatalogRepo{status: "active", groups: []SubsiteGroup{
+		{GroupID: 5, DisplayName: "Local", PricingGroup: &groups.groups[0], Enabled: true, PurchaseMultiplier: .7, SellMultiplier: 1.1},
+		{GroupID: 6, PricingGroup: &groups.groups[1], Enabled: false, SellMultiplier: 2},
+		{GroupID: 7, PricingGroup: &groups.groups[2], Enabled: true, SellMultiplier: 2},
+	}}
 	settings := NewSettingService(&stubTeamSettingRepo{values: map[string]string{"subsites_enabled": "true"}}, nil)
 	svc := &APIKeyService{userRepo: &visibilityUserRepo{user: user}, groupRepo: groups, userSubRepo: &visibilitySubRepo{}, subsites: NewSubsiteService(sites, settings)}
 	available, err := svc.GetAvailableGroups(ctx, user.ID)
 	require.NoError(t, err)
 	require.Len(t, available, 1)
 	require.Equal(t, int64(5), available[0].ID)
+	require.Equal(t, "Local", available[0].Name)
+	require.Equal(t, 1.1, available[0].RateMultiplier)
+	require.Equal(t, 1.0, groups.groups[0].RateMultiplier)
 	visible, restricted, err := svc.GetUserGroupVisibility(ctx, user.ID)
 	require.NoError(t, err)
 	require.True(t, restricted)
@@ -52,6 +66,16 @@ func TestSubsiteCatalogVisibilityBindingAndSalePriceAgree(t *testing.T) {
 	rates, err := svc.GetAgentSellingMultipliers(ctx, user.ID)
 	require.NoError(t, err)
 	require.Equal(t, map[int64]float64{5: 1.1}, rates)
+	groups.groups[0].RateMultiplier = .8
+	sites.groups[0].SellMultiplier = 0
+	sites.groups[0].MarkupOverride = new(.25)
+	rates, err = svc.GetUserGroupRates(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[int64]float64{5: 1}, rates)
+	sites.personal = new(1.5)
+	rates, err = svc.GetUserGroupRates(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[int64]float64{5: 1.5}, rates)
 	require.True(t, svc.canUserBindGroup(ctx, user, &groups.groups[0]))
 	require.False(t, svc.canUserBindGroup(ctx, user, &groups.groups[1]))
 	require.False(t, svc.canUserBindGroup(ctx, user, &groups.groups[2]))
@@ -61,4 +85,66 @@ func TestSubsiteCatalogVisibilityBindingAndSalePriceAgree(t *testing.T) {
 	_, _, err = svc.GetUserGroupVisibility(ctx, user.ID)
 	require.ErrorIs(t, err, ErrSubsiteUnavailable)
 	require.False(t, svc.canUserBindGroup(ctx, user, &groups.groups[0]))
+}
+
+func TestSubsiteBatchImageAppliesAbsoluteSaleOnce(t *testing.T) {
+	svc, _, _, _, _ := newTestBatchImagePublicService(true)
+	group := &Group{ID: 7, RateMultiplier: 2, AllowBatchImageGeneration: true, ImagePrice1K: new(.5), BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1}
+	svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{group.ID: group}}
+	terms := &AgentBillingSnapshot{SubsiteID: new(int64(3)), GroupID: group.ID, CustomerRateMultiplier: 1, SellMultiplier: 1.5}
+	owner := BatchImageOwner{GroupID: &group.ID, AgentPricing: terms}
+	req := validBatchImageSubmitRequest()
+	req.ImageSize = "1K"
+	price, err := svc.resolvePricingSnapshot(t.Context(), owner, req, BatchImageProviderGeminiAPI, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1.5, price.GroupRateMultiplier)
+	require.Equal(t, .75, price.BillableUnitPrice)
+}
+
+func TestSubsitePlazaUsesLocalPublicAndPersonalPrices(t *testing.T) {
+	site := &Subsite{ID: 9, Status: "active"}
+	ctx := WithSubsiteTenant(t.Context(), site)
+	settings := NewSettingService(&stubTeamSettingRepo{values: map[string]string{"subsites_enabled": "true"}}, nil)
+	user := &User{ID: 1, SubsiteID: &site.ID}
+	group := &Group{ID: 5, RateMultiplier: 0.08, SubsiteDistributable: true}
+	repo := &siteCatalogRepo{status: "active", personal: new(0.1)}
+	var groups []PlazaGroup
+	for id := int64(5); id < 10; id++ {
+		g := PlazaGroup{ID: id, Name: "Main", SubscriptionType: SubscriptionTypeStandard, IsExclusive: id == 6, RateMultiplier: 0.08, I18n: GroupI18n{"en": {Name: "Standard", Description: "Info"}}}
+		if id == 7 {
+			g.SubscriptionType = SubscriptionTypeSubscription
+		}
+		groups = append(groups, g)
+		if id != 9 {
+			repo.groups = append(repo.groups, SubsiteGroup{GroupID: id, Enabled: id != 8, DisplayName: "Local", PricingGroup: group, MarkupOverride: new(0.5)})
+		}
+	}
+	svc := &APIKeyService{userRepo: &visibilityUserRepo{user: user}, subsites: NewSubsiteService(repo, settings)}
+	visible, rates, err := svc.SubsitePlaza(ctx, 0, groups)
+	require.NoError(t, err)
+	require.Len(t, visible, 1)
+	require.Equal(t, 0.12, visible[0].RateMultiplier)
+	require.Equal(t, map[int64]float64{5: 0.12}, rates)
+	name, desc := visible[0].I18n.Localize("en", visible[0].Name, "")
+	require.Equal(t, "Local", name)
+	require.Equal(t, "Info", desc)
+	require.Equal(t, "Standard", groups[0].I18n["en"].Name)
+	require.Equal(t, 0.08, groups[0].RateMultiplier)
+	user.AllowedGroups = []int64{6}
+	visible, rates, err = svc.SubsitePlaza(ctx, 1, groups)
+	require.NoError(t, err)
+	require.Len(t, visible, 2)
+	require.Equal(t, 0.12, visible[0].RateMultiplier)
+	require.Equal(t, map[int64]float64{5: 0.1, 6: 0.1}, rates)
+	_, _, err = svc.SubsitePlaza(WithSubsiteTenant(ctx, &Subsite{ID: 10, Status: "active"}), 1, groups)
+	require.ErrorIs(t, err, ErrSubsiteForbidden)
+	visible, rates, err = svc.SubsitePlaza(t.Context(), 0, groups)
+	require.NoError(t, err)
+	require.Nil(t, rates)
+	require.Equal(t, groups, visible)
+	repo.groups = nil
+	visible, rates, err = svc.SubsitePlaza(ctx, 0, groups)
+	require.NoError(t, err)
+	require.Empty(t, visible)
+	require.NotNil(t, rates)
 }

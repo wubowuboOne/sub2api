@@ -97,7 +97,20 @@
           /><select v-model="sourceFilter" class="input w-auto" :aria-label="p('source')">
             <option value="">{{ p('all') }}</option>
             <option v-for="key in sourceTypes" :key="key" :value="key">{{ p(key) }}</option></select
-          ><span class="ml-auto text-xs text-gray-500">{{ p('unit') }}</span>
+          >
+          <div v-if="missingCount || missingOnly" class="flex items-center gap-2 text-sm">
+            <label class="flex items-center gap-2">
+              <input v-model="missingOnly" type="checkbox" data-testid="missing-facts" />{{ p('missingFacts') }}
+              <span class="tabular-nums text-gray-500 dark:text-dark-300">{{ missingCount }}</span>
+            </label>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelPlazaDetails" :user-id="auth.user?.id" />
+          </div>
+          <div class="ml-auto flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-dark-300">
+            <span>{{ p('profileAndPricing') }}</span>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.catalogProfiles" :user-id="auth.user?.id" />
+            <span class="ml-2">{{ p('rules.feature') }}</span>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.priceRules" :user-id="auth.user?.id" />
+          </div>
         </div>
         <div class="card overflow-x-auto">
           <table class="w-full text-sm">
@@ -105,22 +118,43 @@
               <tr>
                 <th>{{ p('model') }}</th>
                 <th>{{ p('source') }}</th>
-                <th v-for="k in rates" :key="k" class="numeric">{{ p(k) }}</th>
+                <th v-for="k in rates" :key="k" class="numeric">
+                  {{ p(k) }} <span class="block text-[11px] font-normal">{{ p('tokenUnit') }}</span>
+                </th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in visibleRows" :key="row.model">
+              <tr v-for="row in visibleRows" :key="row.model" :data-model="row.model" class="hover:bg-gray-50 dark:hover:bg-dark-700/30">
                 <td>
-                  <strong class="font-mono font-medium">{{ row.model }}</strong
-                  ><small class="block text-gray-500">{{ row.litellm_provider }}</small>
+                  <div class="min-w-44 max-w-sm [overflow-wrap:anywhere]">
+                    <strong class="font-mono font-medium">{{ row.model }}</strong>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-dark-300">
+                      <span v-if="row.profile?.display_name">{{ row.profile.display_name }}</span>
+                      <span>{{ row.profile?.provider || row.litellm_provider }}</span>
+                      <span v-if="row.profile?.status" class="rounded bg-gray-100 px-1.5 dark:bg-dark-700">{{ p(profileLabels[row.profile.status]) }}</span>
+                      <span v-if="row.tariff?.mode === 'token'">{{ p('tokenMode') }}</span>
+                      <span v-else-if="row.tariff?.mode === 'rules'" class="max-w-xs truncate rounded bg-primary-50 px-1.5 text-primary-800 dark:bg-primary-500/10 dark:text-primary-200" :title="ruleNames(row)" data-testid="rules-summary">{{ p('rulesMode') }} · {{ ruleNames(row) }}</span>
+                      <span>{{ row.domestic ? 'CNY' : 'USD' }}</span>
+                    </div>
+                  </div>
                 </td>
                 <td>
                   <span class="chip" :class="tone(row.source)">{{ p(row.source) }}</span>
                 </td>
-                <td v-for="k in rates" :key="k" class="numeric">
-                  {{ row.image_only ? '—' : amount(row, k) }}
+                <td v-if="row.tariff?.mode === 'per_request'" :colspan="rates.length" class="numeric">
+                  <strong class="font-medium">{{ row.domestic ? 'CNY' : 'USD' }} {{ row.tariff.per_request?.toLocaleString(locale, { maximumSignificantDigits: 12 }) }}</strong>
+                  <span class="ml-1 text-xs text-gray-500 dark:text-dark-300">/ {{ row.tariff.unit ? t('customUpstream.units.' + row.tariff.unit) : p('requestUnit') }}</span>
                 </td>
+                <td v-else-if="row.tariff?.mode === 'expression'" :colspan="rates.length" class="numeric">
+                  <span class="chip bg-primary-50 text-primary-800 dark:bg-primary-500/10 dark:text-primary-200">{{ p('expressionMode') }}</span>
+                  <span class="ml-2 text-xs text-gray-500 dark:text-dark-300">{{ row.tariff.timezone }}</span>
+                </td>
+                <template v-else>
+                  <td v-for="k in rates" :key="k" class="numeric">
+                    {{ row.image_only ? '—' : amount(row, k) }}
+                  </td>
+                </template>
                 <td>
                   <button class="link" :disabled="busy" @click="openEdit(row)">{{ p('edit') }}</button>
                 </td>
@@ -318,61 +352,10 @@
         </button></template
       >
     </BaseDialog>
-    <BaseDialog
-      :show="dialog === 'edit'"
-      :title="editing ? p('edit') : p('add')"
-      :description="p('unitHelp')"
-      @close="close"
-    >
-      <form id="global-price-edit" class="grid grid-cols-2 gap-4" @submit.prevent="saveModel">
-        <label class="col-span-2"
-          >{{ p('model')
-          }}<input
-            v-model.trim="form.model"
-            required
-            maxlength="512"
-            :readonly="!!editing"
-            class="input mt-1" /></label
-        ><label class="col-span-2"
-          >{{ p('provider') }}<input v-model.trim="form.provider" maxlength="128" class="input mt-1" /></label
-        ><label v-for="k in rates" :key="k"
-          >{{ p(k)
-          }}<input
-            v-model.number="form[k]"
-            required
-            type="number"
-            min="0"
-            max="1000000000"
-            step="any"
-            class="input mt-1"
-        /></label>
-      </form>
-      <p v-if="error" role="alert" class="alert-error mt-3">{{ error }}</p>
-      <template #footer
-        ><button
-          v-if="editing?.source === 'manual'"
-          class="link mr-auto"
-          :disabled="busy"
-          @click="dialog = 'reset'"
-        >
-          {{ p('reset') }}</button
-        ><button class="btn btn-secondary" :disabled="busy" @click="close">{{ p('cancel') }}</button
-        ><button type="submit" form="global-price-edit" class="btn btn-primary" :disabled="busy">
-          {{ p('save') }}
-        </button></template
-      >
-    </BaseDialog>
-    <BaseDialog :show="dialog === 'reset'" :title="p('reset')" @close="close"
-      ><strong>{{ editing?.model }}</strong>
-      <p class="mt-2 text-sm">{{ p('confirmReset') }}</p>
-      <p v-if="error" role="alert" class="alert-error">{{ error }}</p>
-      <template #footer
-        ><button class="btn btn-secondary" :disabled="busy" @click="dialog = 'edit'">{{ p('cancel') }}</button
-        ><button class="btn btn-primary" :disabled="busy" @click="resetModel">
-          {{ p('reset') }}
-        </button></template
-      ></BaseDialog
-    >
+    <PriceCatalogEditor
+      v-if="dialog === 'edit'" :row="editing" :rows="catalog?.rows" :error="error" :busy="busy"
+      @save="saveModel" @reset="resetModel" @close="close"
+    />
   </AppLayout>
 </template>
 
@@ -384,6 +367,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { useAuthStore } from '@/stores/auth'
+import PriceCatalogEditor from '@/components/admin/PriceCatalogEditor.vue'
+import { priceErrorText } from '@/components/admin/priceRules/priceErrors'
 import {
   priceCatalogAPI as api,
   type PriceCatalog,
@@ -391,6 +376,7 @@ import {
   type PriceRow,
   type CatalogChange,
   type PriceEdit,
+  type PriceProfileEdit,
 } from '@/api/admin/priceCatalog'
 
 const { t, locale } = useI18n()
@@ -418,11 +404,19 @@ const kinds = ['', 'added', 'changed', 'removed', 'conflict', 'different', 'unve
 const matches = (d: CatalogChange, k: string) =>
   !k || (k === 'conflict' ? d.conflict : d.kind === k || d.verification === k)
 const count = (k: string) => catalog.value?.changes.filter((d) => matches(d, k)).length ?? 0
+const missingOnly = ref(false)
+// Rows without facts come from an older backend and are not reported.
+const missingFacts = (r: PriceRow) =>
+  !!r.facts && ![r.profile, r.facts].some((facts) => facts?.context_tokens || facts?.output?.length)
+const missingCount = computed(() => catalog.value?.rows.filter(missingFacts).length ?? 0)
 const filteredRows = computed(() =>
   (catalog.value?.rows ?? []).filter(
     (r) =>
+      (!missingOnly.value || missingFacts(r)) &&
       (!sourceFilter.value || r.source === sourceFilter.value) &&
-      (r.model + ' ' + r.litellm_provider).toLowerCase().includes(search.value.trim().toLowerCase()),
+      [r.model, r.litellm_provider, r.profile?.provider, r.profile?.display_name,
+        ...(r.profile?.tags ?? []), ...(r.profile?.endpoints ?? [])]
+        .join(' ').toLowerCase().includes(search.value.trim().toLowerCase()),
   ),
 )
 const filteredDiff = computed(() =>
@@ -433,7 +427,7 @@ const pageCount = computed(() =>
 )
 const visibleRows = computed(() => filteredRows.value.slice((page.value - 1) * 40, page.value * 40))
 const visibleDiff = computed(() => filteredDiff.value.slice((page.value - 1) * 40, page.value * 40))
-watch([tab, search, sourceFilter, diffFilter], () => {
+watch([tab, search, sourceFilter, diffFilter, missingOnly], () => {
   page.value = 1
 })
 watch(pageCount, (n) => {
@@ -443,9 +437,11 @@ const amount = (card: PriceCard | null, k: keyof typeof fields) =>
   card ? (card[fields[k]] * 1e6).toLocaleString(locale.value, { maximumSignificantDigits: 12 }) : '—'
 const changedRates = (d: CatalogChange) =>
   rates.filter((k) => d.before?.[fields[k]] !== chosenCard(d)?.[fields[k]])
+const sameField = (left: unknown, right: unknown) =>
+  typeof left === 'object' || typeof right === 'object' ? JSON.stringify(left) === JSON.stringify(right) : left === right
 const diffFields = (d: CatalogChange) =>
   Array.from(new Set([...Object.keys(d.before ?? {}), ...Object.keys(d.after ?? {})]))
-    .filter((k) => d.before?.[k] !== d.after?.[k])
+    .filter((k) => !sameField(d.before?.[k], d.after?.[k]))
     .sort()
 const date = (v: string | null) => (v ? new Date(v).toLocaleString(locale.value) : p('never'))
 const tones: Record<string, string> = {
@@ -460,9 +456,9 @@ const checkResult = computed(() => {
   const m = result.match(/^OK · ([0-9]+) models · ([0-9]+) unsupported$/)
   return m ? t('priceCatalog.resultOK', { count: m[1], skipped: m[2] }) : p('syncError') + ' ' + result
 })
-const dialog = ref<'' | 'source' | 'edit' | 'reset'>(''),
+const dialog = ref<'' | 'source' | 'edit'>(''),
   editing = ref<PriceRow | null>(null)
-const form = ref<PriceEdit>({ model: '', provider: '', input: 0, output: 0, read: 0, write: 0 })
+const profileLabels = { active: 'profileActive', preview: 'profilePreview', hidden: 'profileHidden' }
 const revision = ref(0)
 const selections = ref(new Map<string, string>())
 function chooseQuote(model: string, source: string) {
@@ -483,7 +479,7 @@ const sourceFields = (d: CatalogChange) =>
     ...new Set([
       ...diffFields(d),
       ...(d.evidence ?? []).flatMap((e) =>
-        Object.keys(e.price ?? {}).filter((k) => e.price?.[k] !== d.after?.[k]),
+        Object.keys(e.price ?? {}).filter((k) => !sameField(e.price?.[k], d.after?.[k])),
       ),
     ]),
   ].sort()
@@ -548,19 +544,14 @@ function openEdit(row?: PriceRow) {
   message.value = ''
   revision.value = catalog.value.status.revision
   editing.value = row ?? null
-  form.value = {
-    model: row?.model ?? '',
-    provider: row?.litellm_provider ?? '',
-    input: 0,
-    output: 0,
-    read: 0,
-    write: 0,
-  }
-  if (row) for (const k of rates) form.value[k] = Number((row[fields[k]] * 1e6).toPrecision(15))
   dialog.value = 'edit'
 }
 function failure(e: unknown) {
-  return typeof e === 'object' && e && 'message' in e ? String(e.message) : p('failed')
+  return priceErrorText(e, t)
+}
+function ruleNames(row: PriceRow) {
+  const { tiers = [], adjustments = [], min_charge } = row.tariff?.rules ?? {}
+  return [...tiers, ...adjustments].map(rule => rule.name).concat(min_charge == null ? [] : p('rules.minCharge')).join(' · ')
 }
 async function load() {
   const next = await api.get()
@@ -605,8 +596,12 @@ async function mutate(action: () => Promise<unknown>, success: string) {
 }
 const saveSource = () =>
   mutate(() => api.configure(revision.value, selectedURL.value, minutes.value), p('saved'))
-const saveModel = () => mutate(() => api.edit(revision.value, form.value), p('saved'))
-const resetModel = () => mutate(() => api.reset(revision.value, form.value.model), p('saved'))
+const saveModel = (payload: PriceEdit | PriceProfileEdit) =>
+  mutate(() => api.edit(revision.value, payload), p('saved'))
+const resetModel = () => {
+  const model = editing.value?.model
+  if (model) return mutate(() => api.reset(revision.value, model), p('saved'))
+}
 const checkSource = async () => {
   if (!catalog.value) return
   const rev = catalog.value.status.revision

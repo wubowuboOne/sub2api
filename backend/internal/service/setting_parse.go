@@ -89,6 +89,15 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyTablePageSizeOptions:                      "[10,20,50,100]",
 		SettingKeyCatfkEnabled:                              "false",
 		SettingKeyCatfkShopURL:                              "",
+		SettingKeyLiandongEnabled:                           "false",
+		SettingKeyLiandongDisplayName:                       "",
+		SettingKeyLiandongShopURL:                           "",
+		SettingKeyLiandongMerchantToken:                     "",
+		SettingKeyLiandongMerchantCookie:                    "",
+		SettingKeyLiandongProxyID:                           "0",
+		SettingKeyLiandongProxyURL:                          "",
+		SettingKeyLiandongGoodsMap:                          "[]",
+		SettingKeyLiandongSyncPricing:                       "false",
 		SettingKeyCustomMenuItems:                           "[]",
 		SettingKeyCustomEndpoints:                           "[]",
 		SettingKeyWeChatConnectEnabled:                      "false",
@@ -244,6 +253,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyModelPlazaMode:               ModelPlazaModeV1,
 		SettingKeyModelPlazaRequireAuth:        "false",
 		SettingKeyModelPlazaPerformanceEnabled: "false",
+		SettingKeyModelPlazaScoresEnabled:      "true",
 		SettingKeyModelPlazaDescription:        "",
 		SettingKeyModelPlazaUSDToCNYRate:       strconv.FormatFloat(defaultModelPlazaUSDToCNYRate, 'f', -1, 64),
 		SettingKeyPluginManagementEnabled:      "false",
@@ -290,6 +300,8 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyOpenAICodexClientVersion:                           "",
 		SettingKeyOpenAICodexClientVersionSynced:                     "",
 		SettingKeyOpenAICodexVersionAutoSyncEnabled:                  "true",
+		SettingKeyReasoningEffortFallbackEnabled:                     "true",
+		SettingKeyReasoningEffortFallbackDefault:                     defaultFallbackEffort,
 		SettingKeyOpenAIRequestTimezoneEnabled:                       "true",
 		SettingKeyOpenAIRequestTimezoneAuto:                          "true",
 		SettingKeyOpenAICodexTicketHarvestProxyURL:                   "",
@@ -387,6 +399,8 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	}
 	result := &SystemSettings{
 		RegistrationEnabled:                    settings[SettingKeyRegistrationEnabled] == "true",
+		emailCodeProtectionRaw:                 settings[SettingKeyEmailCodeProtection],
+		EmailCodeProtection:                    parseEmailCodeProtection(settings[SettingKeyEmailCodeProtection]),
 		LoginRateLimitEnabled:                  settings[SettingKeyLoginRateLimitEnabled] != "false",
 		RegistrationIPLimitEnabled:             settings[SettingKeyRegistrationIPLimitEnabled] != "false",
 		EmailVerifyEnabled:                     emailVerifyEnabled,
@@ -418,6 +432,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		TurnstileEnabled:                       settings[SettingKeyTurnstileEnabled] == "true",
 		TurnstileSiteKey:                       settings[SettingKeyTurnstileSiteKey],
 		TurnstileSecretKeyConfigured:           settings[SettingKeyTurnstileSecretKey] != "",
+		TurnstileLoginExemptThreshold:          parseTurnstileLoginExemptThreshold(settings[SettingKeyTurnstileLoginExemptThreshold]),
 		TencentCaptchaEnabled:                  settings[SettingKeyTencentCaptchaEnabled] == "true",
 		TencentCaptchaAppID:                    settings[SettingKeyTencentCaptchaAppID],
 		TencentCaptchaAppSecretKeyConfigured:   settings[SettingKeyTencentCaptchaAppSecretKey] != "",
@@ -445,6 +460,16 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		PurchaseSubscriptionURL:                strings.TrimSpace(settings[SettingKeyPurchaseSubscriptionURL]),
 		CatfkEnabled:                           settings[SettingKeyCatfkEnabled] == "true",
 		CatfkShopURL:                           settings[SettingKeyCatfkShopURL],
+		LiandongEnabled:                        settings[SettingKeyLiandongEnabled] == "true",
+		LiandongDisplayName:                    strings.TrimSpace(settings[SettingKeyLiandongDisplayName]),
+		LiandongShopURL:                        strings.TrimSpace(settings[SettingKeyLiandongShopURL]),
+		LiandongMerchantToken:                  strings.TrimSpace(settings[SettingKeyLiandongMerchantToken]),
+		LiandongMerchantTokenConfigured:        strings.TrimSpace(settings[SettingKeyLiandongMerchantToken]) != "",
+		LiandongMerchantCookie:                 strings.TrimSpace(settings[SettingKeyLiandongMerchantCookie]),
+		LiandongMerchantCookieConfigured:       strings.TrimSpace(settings[SettingKeyLiandongMerchantCookie]) != "",
+		LiandongProxyURL:                       strings.TrimSpace(settings[SettingKeyLiandongProxyURL]),
+		LiandongGoodsMap:                       strings.TrimSpace(settings[SettingKeyLiandongGoodsMap]),
+		LiandongSyncPricing:                    settings[SettingKeyLiandongSyncPricing] == "true",
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
 		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
 		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
@@ -453,6 +478,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		settings[SettingKeyTableDefaultPageSize],
 		settings[SettingKeyTablePageSizeOptions],
 	)
+	if pid, err := strconv.ParseInt(strings.TrimSpace(settings[SettingKeyLiandongProxyID]), 10, 64); err == nil && pid > 0 {
+		result.LiandongProxyID = pid
+	}
 
 	// 解析整数类型
 	if port, err := strconv.Atoi(settings[SettingKeySMTPPort]); err == nil {
@@ -936,6 +964,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	// Subscription feature (default: enabled; only an explicit false disables)
 	result.SubscriptionEnabled = !isFalseSettingValue(settings[SettingKeySubscriptionEnabled])
 	result.APIKeyGroupQualityRoutingEnabled = settings[SettingKeyAPIKeyGroupQualityRoutingEnabled] == "true"
+	result.APIKeyGroupFailoverEnabled = settings[SettingKeyAPIKeyGroupFailoverEnabled] == "true"
 	result.APIKeyMultiGroupEnabled = !isFalseSettingValue(settings[SettingKeyAPIKeyMultiGroupEnabled])
 
 	// Model plaza feature (default: disabled; strict true)
@@ -943,6 +972,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.ModelPlazaMode = normalizeModelPlazaMode(settings[SettingKeyModelPlazaMode])
 	result.ModelPlazaRequireAuth = settings[SettingKeyModelPlazaRequireAuth] == "true"
 	result.ModelPlazaPerformanceEnabled = settings[SettingKeyModelPlazaPerformanceEnabled] == "true"
+	result.ModelPlazaScoresEnabled = settings[SettingKeyModelPlazaScoresEnabled] != "false"
 	result.ModelPlazaDescription = settings[SettingKeyModelPlazaDescription]
 	result.ModelPlazaUSDToCNYRate = modelPlazaUSDToCNYRate(settings[SettingKeyModelPlazaUSDToCNYRate])
 	result.ModelPlazaCurrency = parseModelPlazaCurrency(settings[SettingKeyModelPlazaCurrency])
@@ -1019,6 +1049,9 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	} else {
 		result.OpenAICodexVersionAutoSyncEnabled = true
 	}
+	fallback := parseEffortFallbackSettings(settings)
+	result.ReasoningEffortFallbackEnabled = fallback.enabled
+	result.ReasoningEffortFallbackDefault = fallback.effort
 	result.OpenAIRequestTimezoneEnabled = strings.TrimSpace(settings[SettingKeyOpenAIRequestTimezoneEnabled]) == "" || settings[SettingKeyOpenAIRequestTimezoneEnabled] == "true"
 	result.OpenAIRequestTimezoneAuto = strings.TrimSpace(settings[SettingKeyOpenAIRequestTimezoneAuto]) == "" || settings[SettingKeyOpenAIRequestTimezoneAuto] == "true"
 	if v, ok := settings[SettingKeyOpenAICodexTicketEnabled]; ok && v != "" {
@@ -1154,8 +1187,10 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.UsageShowCacheRate = settings[SettingKeyUsageShowCacheRate] != "false"                                      // 默认开启
 	result.UsageShowCacheRateToUsers = settings[SettingKeyUsageShowCacheRateToUsers] == "true"                         // 默认不向用户展示
 	result.UsageShowUpstreamResponseModelToUsers = settings[SettingKeyUsageShowUpstreamResponseModelToUsers] == "true" // 默认不向用户展示
+	result.SidebarHiddenMenuItems = parseSidebarHiddenMenuItems(settings[SettingKeySidebarHiddenMenuItems], false)
 	result.SmartOpsHiddenMenuItems = parseSmartOpsHiddenMenuItems(settings[SettingKeySmartOpsHiddenMenuItems])
 	result.RequestCaptureEnabled = settings[SettingKeyRequestCaptureEnabled] == "true"
+	result.PaofuOpsEnabled = settings[SettingKeyPaofuOpsEnabled] == "true"
 	result.RequestCaptureQuotaMiB, _ = strconv.ParseInt(settings[SettingKeyRequestCaptureQuotaMiB], 10, 64)
 	if result.RequestCaptureQuotaMiB <= 0 {
 		result.RequestCaptureQuotaMiB = 1024

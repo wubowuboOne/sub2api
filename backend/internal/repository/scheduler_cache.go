@@ -1725,7 +1725,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		metadata.ProxyID = account.ProxyID
 		if account.Proxy != nil {
 			proxy := *account.Proxy
@@ -1850,7 +1850,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	if len(extra) == 0 {
 		return nil
 	}
-	keys := []string{
+	keys := append([]string{}, service.UpstreamPoolManagedKeys...)
+	keys = append(keys, []string{
 		service.UpstreamCostGuardStateExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		service.OpenAIWebSearchModeKey, "openai_web_search_probe",
@@ -1908,6 +1909,8 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		service.AccountExtraUpstreamRoutes,
+		"openai_azure_response_headers",
 		"openai_responses_supported",
 		"deepseek_tools_supported", "deepseek_tools_mode",
 		// 透传开关必须进投影：候选过滤(ListSchedulableAccounts)读的是本投影，
@@ -1975,7 +1978,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"grok_billing_snapshot",
 		service.GrokRateLimitHistoryExtraKey,
 		"grok_usage_snapshot",
-	}
+	}...)
 	filtered := make(map[string]any)
 	for _, key := range keys {
 		if value, ok := extra[key]; ok && (value != nil || key == "openai_excel_bps_models" || key == service.OpenAIProxyModeKey) {

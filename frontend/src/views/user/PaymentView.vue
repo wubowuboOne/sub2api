@@ -46,11 +46,11 @@
               <p class="mt-0.5 text-sm font-medium text-green-600 dark:text-green-400">{{ t('payment.currentBalance') }}: {{ user?.balance?.toFixed(2) || '0.00' }}</p>
             </div>
             <LotteryRechargeNotice source="recharge" />
-            <div v-if="enabledMethods.length === 0" class="card py-16 text-center">
+            <div v-if="!rechargeMethods.length && !isLiandong" class="card py-16 text-center">
               <p class="text-gray-500 dark:text-gray-400">{{ t('payment.notAvailable') }}</p>
             </div>
             <template v-else>
-            <div class="card p-6">
+            <div v-if="!ld.pending" class="card p-6" :inert="ld.busy">
               <!-- 充值赠送活动文案（后台 Markdown 配置，空则不渲染） -->
               <div
                 v-if="renderedBonusNotice"
@@ -58,7 +58,19 @@
                 data-testid="recharge-bonus-notice"
                 v-html="renderedBonusNotice"
               ></div>
+              <p v-if="!isLiandong && selectedWaiverMin > 0" class="mb-3 text-sm font-medium text-emerald-700 dark:text-emerald-300" data-testid="waiver-threshold">
+                {{ t(waivedFor(selectedMethod) ? 'payment.waiverApplied' : 'payment.waiverFrom', { amount: formatSelectedPaymentAmount(selectedWaiverMin) }) }}
+              </p>
               <AmountInput
+                v-if="isLiandong"
+                key="liandong"
+                v-model="amount"
+                fixed-only
+                :amounts="ld.catalog?.faces ?? []"
+                currency="CNY"
+              />
+              <AmountInput
+                v-else
                 v-model="amount"
                 :amounts="[10, 20, 50, 100, 200, 500, 1000, 2000, 5000]"
                 :min="globalMinAmount"
@@ -68,19 +80,35 @@
                 :multiplier="balanceRechargeMultiplier"
                 :currency="selectedCurrency"
               />
-              <p v-if="amountError" class="mt-2 text-xs text-amber-600 dark:text-amber-300">{{ amountError }}</p>
+              <p v-if="!isLiandong && amountError" class="mt-2 text-xs text-amber-600 dark:text-amber-300">{{ amountError }}</p>
             </div>
-            <div v-if="enabledMethods.length >= 1" class="card p-6">
+            <div v-if="!ld.pending && !ld.busy && rechargeMethods.length" class="card p-6">
               <PaymentMethodSelector
-                :methods="methodOptions"
+                :methods="rechargeMethods"
                 :selected="selectedMethod"
                 @select="selectedMethod = $event"
               />
-              <StripeSubtypeSelector v-if="selectedMethod === 'stripe' && Object.keys(stripeSubMethods).length" v-model="selectedSubtype" :methods="stripeSubMethods" />
+              <StripeSubtypeSelector v-if="selectedMethod === 'stripe' && Object.keys(stripeSubMethods).length" v-model="selectedSubtype" :methods="stripeSubMethods" :fee-waived="waivedFor('stripe')" />
             </div>
             <p v-if="selectedMethod === 'binance_pay'" class="text-sm leading-relaxed text-amber-700 dark:text-amber-300">{{ t('payment.binancePay.quoteNotice') }}</p>
             <p v-if="selectedMethod === 'okx_pay'" class="text-sm leading-relaxed text-amber-700 dark:text-amber-300">{{ t('payment.okxPay.quoteNotice') }}</p>
-            <RechargeCouponPicker v-if="!['binance_pay', 'okx_pay'].includes(selectedMethod)" :amount="validAmount" :method="selectedMethod" :currency="selectedCurrency" :disabled="submitting" :initial-id="Number(route.query.coupon) || undefined" @change="onCouponChange" />
+            <RechargeCouponPicker
+              v-if="!ld.pending && !['binance_pay', 'okx_pay'].includes(selectedMethod) && (!isLiandong || ld.catalog?.fee_rate === 0)"
+              :amount="isLiandong ? validAmount / balanceRechargeMultiplier : validAmount"
+              :method="selectedMethod"
+              :currency="selectedCurrency"
+              :disabled="submitting || ld.busy"
+              :initial-id="Number(route.query.coupon) || undefined"
+              @change="onCouponChange"
+            />
+            <LiandongNative
+              v-if="isLiandong"
+              :checkout="liandong"
+              :face="validAmount"
+              :coupon-id="ld.catalog?.fee_rate === 0 ? selectedCouponId : 0"
+              :coupon-pay="couponQuote?.pay_amount"
+            />
+            <template v-else>
             <div v-if="validAmount > 0 && (!selectedCouponId || couponQuote)" class="card p-6">
               <div class="space-y-2 text-sm">
                 <div class="flex justify-between">
@@ -120,6 +148,7 @@
               </span>
               <span v-else>{{ t('payment.createOrder') }} {{ formatQuoteRange(rechargeQuote, 'total') }}</span>
             </button>
+            </template>
             </template>
           </template>
           <!-- Subscribe Tab -->
@@ -353,9 +382,12 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import LotteryRechargeNotice from '@/components/lottery/LotteryRechargeNotice.vue'
 import RechargeCouponPicker from '@/components/payment/RechargeCouponPicker.vue'
 import type { CouponQuote } from '@/api/coupons'
+import LiandongNative from './LiandongNative.vue'
+import { useLiandong } from './useLiandong'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import StripeSubtypeSelector from '@/components/payment/StripeSubtypeSelector.vue'
+import { BEPUSDT_TRADE_TYPES } from '@/components/payment/providerConfig'
 import { paymentFeeRange, quotePaymentFee, paymentRangeFitsLimits } from '@/components/payment/fees'
 import { METHOD_ORDER, getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
 import {
@@ -606,6 +638,7 @@ function onPaymentSettled() {
 const checkout = ref<CheckoutInfoResponse>({
   methods: {}, global_min: 0, global_max: 0,
   plans: [], balance_disabled: false, balance_recharge_multiplier: 1, subscription_usd_to_cny_rate: 0, recharge_fee_rate: 0, help_text: '', help_image_url: '', stripe_publishable_key: '',
+  recharge_fee_waiver_min: 0, usdt_recharge_fee_waiver_min: 0,
   recharge_bonus_tiers: [], recharge_bonus_mode: 'bonus', recharge_bonus_notice: '',
 })
 
@@ -642,6 +675,33 @@ watch(tabs, (available) => {
 
 const visibleMethods = computed(() => getVisibleMethods(checkout.value.methods))
 const enabledMethods = computed(() => Object.keys(visibleMethods.value))
+const liandong = useLiandong(() => authStore.refreshUser())
+const ld = liandong.state
+const isLiandong = computed(() => selectedMethod.value === 'liandong')
+const rechargeMethods = computed<PaymentMethodOption[]>(() => {
+  if (!ld.catalog) return methodOptions.value
+  return [...methodOptions.value, {
+    type: 'liandong',
+    display_name: ld.catalog.display_name || t('payment.liandong.name'),
+    fee_rate: ld.catalog.fee_rate,
+    available: true,
+  }]
+})
+watch([() => ld.pending, () => ld.catalog], ([pending, catalog]) => {
+  if (activeTab.value !== 'recharge') return
+  if (pending || (!selectedMethod.value && catalog)) selectedMethod.value = 'liandong'
+  else if (isLiandong.value && !catalog && !ld.status) selectedMethod.value = enabledMethods.value[0] ?? ''
+})
+watch(activeTab, tab => {
+  if (tab === 'subscription' && isLiandong.value) selectedMethod.value = enabledMethods.value[0] ?? ''
+  if (tab === 'recharge' && (ld.pending || (!selectedMethod.value && ld.catalog))) selectedMethod.value = 'liandong'
+})
+watch(isLiandong, selected => {
+  if (selected && !ld.catalog?.faces.includes(amount.value ?? 0)) amount.value = null
+})
+watch(() => ld.status, status => {
+  if (status === 'redeemed' || status === 'closed') amount.value = null
+})
 const validAmount = computed(() => amount.value ?? 0)
 const balanceRechargeMultiplier = computed(() => {
   const multiplier = checkout.value.balance_recharge_multiplier
@@ -667,7 +727,25 @@ watch(stripeSubMethods, (methods) => {
   if (!(selectedSubtype.value in methods)) selectedSubtype.value = Object.keys(methods)[0] ?? ''
 }, { immediate: true })
 
+const usdtWaiverMethods = new Set<string>([
+  'binance_pay', 'okx_pay',
+  ...BEPUSDT_TRADE_TYPES.filter(({ value }) => value.startsWith('usdt.')).map(({ value }) => value),
+])
+
+function waiverMin(method: string): number {
+  return (usdtWaiverMethods.has(method)
+    ? checkout.value.usdt_recharge_fee_waiver_min
+    : checkout.value.recharge_fee_waiver_min) ?? 0
+}
+const selectedWaiverMin = computed(() => waiverMin(selectedMethod.value))
+
+function waivedFor(method: string): boolean {
+  const threshold = waiverMin(method)
+  return activeTab.value === 'recharge' && threshold > 0 && validAmount.value >= threshold
+}
+
 function methodFeeRange(method: string) {
+  if (waivedFor(method)) return { min: 0, max: 0 }
   const limits = visibleMethods.value[method]
   const rates = method === 'stripe' && selectedSubtype.value
     ? limits?.sub_methods?.[selectedSubtype.value] ?? limits
@@ -700,7 +778,7 @@ function methodAvailableForAmount(base: number, method: string): boolean {
   if (method !== 'stripe' || !limits.sub_methods) return amountFitsMethod(base, method)
   const digits = currencyFractionDigits(normalizePaymentCurrency(limits.currency))
   return Object.values(limits.sub_methods).some(rates => {
-    const range = paymentFeeRange(rates, checkout.value.recharge_fee_rate)
+    const range = waivedFor(method) ? { min: 0, max: 0 } : paymentFeeRange(rates, checkout.value.recharge_fee_rate)
     return paymentRangeFitsLimits(
       quotePaymentFee(base, range.min, digits).total,
       quotePaymentFee(base, range.max, digits).total,
@@ -733,7 +811,7 @@ const globalMaxAmount = computed(() => {
 
 // Selected method's limits (for validation and error messages)
 const selectedLimit = computed(() => visibleMethods.value[selectedMethod.value])
-const selectedCurrency = computed(() => normalizePaymentCurrency(selectedLimit.value?.currency))
+const selectedCurrency = computed(() => isLiandong.value ? 'CNY' : normalizePaymentCurrency(selectedLimit.value?.currency))
 const localeCode = computed(() => {
   const raw = i18n.locale as unknown
   if (typeof raw === 'string') return raw
@@ -878,7 +956,7 @@ const canSubmitSubscription = computed(() =>
 
 // Auto-switch to first available method when current selection can't handle the amount
 watch(() => [payBaseAmount.value, selectedMethod.value] as const, ([amt, method]) => {
-  if (activeTab.value !== 'recharge' || amt <= 0 || methodAvailableForAmount(rechargeBaseForMethod(method), method)) return
+  if (isLiandong.value || activeTab.value !== 'recharge' || amt <= 0 || methodAvailableForAmount(rechargeBaseForMethod(method), method)) return
   const available = enabledMethods.value.find((m) => methodAvailableForAmount(rechargeBaseForMethod(m), m))
   if (available) selectedMethod.value = available
 })
@@ -1305,6 +1383,9 @@ onMounted(async () => {
   try {
     const res = await paymentAPI.getCheckoutInfo()
     checkout.value = res.data
+    if (!checkout.value.balance_disabled) {
+      void liandong.load(user.value?.id)
+    }
     if (enabledMethods.value.length) {
       const order: readonly string[] = METHOD_ORDER
       const sorted = [...enabledMethods.value].sort((a, b) => {

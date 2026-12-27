@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -102,9 +102,11 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
 	if err != nil {
-		writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			writeOpenAIResponsesInputTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		}
 		return fmt.Errorf("responses input_tokens: read upstream response: %w", err)
 	}
 
@@ -294,7 +296,8 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	// /v1/responses/input_tokens），转发同样只会得到 404。
 	// Grok 无 input_tokens 端点且 GetOpenAIBaseURL 为空：composite 兼容族账号池
 	// 可选中 grok 账号，若放行会把 xAI 凭据发往 api.openai.com。
-	if account.IsMultiProtocolAPIKey() || account.IsGrok() || account.IsSIWCEnabled() {
+	routed := account.withUpstreamRoute(ctx, APIProtocolAnthropic, gjson.GetBytes(body, "model").String(), false)
+	if account.IsMultiProtocolAPIKey() || account.IsGrok() || account.IsSIWCEnabled() || (routed != nil && routed.upstreamRoute != nil) {
 		estimated, err := estimateAnthropicCountTokensLocally(body)
 		if err != nil {
 			writeAnthropicCountTokensError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
@@ -361,9 +364,11 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, anthropicTooLargeError)
 	if err != nil {
-		writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		if !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			writeAnthropicCountTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to read response")
+		}
 		return fmt.Errorf("read input_tokens response: %w", err)
 	}
 

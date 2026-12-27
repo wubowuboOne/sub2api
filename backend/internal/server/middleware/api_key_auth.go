@@ -48,6 +48,20 @@ func ProvideVideoAwareKeyAuth(keys *service.APIKeyService, subs *service.Subscri
 	return APIKeyAuthMiddleware(apiKeyAuthWithVideos(keys, subs, cfg, repo))
 }
 
+func browserModelPost(path string) bool {
+	switch path {
+	case "/v1/chat/completions", "/v1/images/generations", "/v1/images/edits", "/v1/videos", "/v1/videos/generations":
+		return true
+	}
+	return false
+}
+
+func browserVideoRead(path string) bool {
+	id, ok := strings.CutPrefix(path, "/v1/videos/")
+	id = strings.TrimSuffix(id, "/content")
+	return ok && id != "" && id != "panel" && !strings.ContainsAny(id, "/%")
+}
+
 type prepaidVideoRead struct{}
 
 func prepaidLookupID(c *gin.Context, key *service.APIKey) string {
@@ -138,26 +152,28 @@ func apiKeyAuthWithVideos(apiKeyService *service.APIKeyService, subscriptionServ
 		// ── 2. 验证 Key 存在 ─────────────────────────────────────────
 
 		lookup := apiKeyService.GetByKey
-		if c.GetBool("auto_credit.attempted") {
+		if c.GetBool("auto_credit.attempted") || service.APIKeyGroupFailoverFromContext(c.Request.Context()).Retrying() {
 			lookup = apiKeyService.GetByKeyUncached
 		}
 		var apiKey *service.APIKey
 		var err error
 		var app *service.AppPrincipal
-		if strings.HasPrefix(apiKeyString, service.AppAccessPrefix) {
+		browser := strings.HasPrefix(apiKeyString, service.AppBrowserPrefix)
+		videoRead := browser && c.Request.Method == http.MethodGet && (c.FullPath() == "/v1/videos/:request_id" || c.FullPath() == "/v1/videos/:request_id/content") && browserVideoRead(c.Request.URL.EscapedPath()) && c.Request.URL.RawQuery == ""
+		if strings.HasPrefix(apiKeyString, service.AppAccessPrefix) || browser {
 			listing := c.Request.Method == "GET" && c.FullPath() == "/v1/models" && c.Request.URL.RawQuery == ""
-			invoke := c.Request.Method == "POST" && (c.FullPath() == "/v1/responses" || c.FullPath() == "/v1/messages")
-			if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") || (!listing && !invoke) {
+			invoke := c.Request.Method == "POST" && (c.FullPath() == "/v1/responses" || c.FullPath() == "/v1/messages" || browser && browserModelPost(c.FullPath()))
+			if !strings.HasPrefix(strings.ToLower(authHeader), "bearer ") || (!listing && !invoke && !videoRead) {
 				AbortWithError(c, 403, "insufficient_scope", "Unsupported application route")
 				return
 			}
-			app, err = apiKeyService.AppOAuth.Authenticate(c.Request.Context(), apiKeyString)
+			app, err = apiKeyService.AppOAuth.AuthenticateGateway(c.Request.Context(), apiKeyString, c.GetHeader("Origin"))
 			if err != nil {
 				status, reason := service.AppFailure(err)
 				AbortWithError(c, status, reason, reason)
 				return
 			}
-			if listing && !app.Has("models:read") || invoke && !app.Has("inference:invoke") {
+			if listing && !app.Has("models:read") || (invoke || videoRead) && !app.Has("inference:invoke") {
 				AbortWithError(c, 403, "insufficient_scope", "Application permission required")
 				return
 			}
@@ -230,8 +246,16 @@ func apiKeyAuthWithVideos(apiKeyService *service.APIKeyService, subscriptionServ
 				c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), prepaidVideoRead{}, paid))
 			}
 		}
+		if videoRead && service.IsOpenAIVideoTaskID(c.Param("request_id")) && (paid == nil || paid.Task.GroupID == nil || *paid.Task.GroupID != app.App.GroupID) {
+			AbortWithError(c, 404, "VIDEO_NOT_FOUND", "Video request not found")
+			return
+		}
 		apiKey, err = selectAPIKeyRequestGroup(c, apiKeyService, subscriptionService, cfg, apiKey, false)
 		if err != nil || c.IsAborted() {
+			return
+		}
+		if failover := service.APIKeyGroupFailoverFromContext(c.Request.Context()); failover.Retrying() && (!failover.Active() || apiKey == nil || apiKey.GroupID == nil || failover.Excludes(*apiKey.GroupID)) {
+			AbortWithError(c, http.StatusServiceUnavailable, "NO_AVAILABLE_API_KEY_GROUP", "No selected group is currently available for this request")
 			return
 		}
 		if app != nil && (apiKey.GroupID == nil || *apiKey.GroupID != app.App.GroupID) {
@@ -386,6 +410,9 @@ func apiKeyAuthWithVideos(apiKeyService *service.APIKeyService, subscriptionServ
 				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
 					if !c.GetBool("auto_credit.attempted") {
 						c.Set("auto_credit.attempted", true)
+						// Credit recovery can mutate the wallet; this request is no
+						// longer a side-effect-free cross-group preparation attempt.
+						service.APIKeyGroupFailoverFromContext(c.Request.Context()).Close()
 						recovered, recoveryErr := apiKeyService.RecoverAutoCreditAdmission(c.Request.Context(), apiKey)
 						if recoveryErr != nil {
 							AbortWithError(c, 503, "AUTO_CREDIT_UNAVAILABLE", "Credit authorization unavailable")

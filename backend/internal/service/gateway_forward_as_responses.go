@@ -38,6 +38,9 @@ func (s *GatewayService) ForwardAsResponses(
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
+	if account = account.withUpstreamRoute(ctx, APIProtocolResponses, gjson.GetBytes(body, "model").String(), false); account.usesAnthropicUpstreamBridge() {
+		return s.forwardAnthropicCompatible(ctx, c, account, body, APIProtocolResponses)
+	}
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err
 	}
@@ -156,7 +159,9 @@ func (s *GatewayService) ForwardAsResponses(
 		if err != nil {
 			return nil, fmt.Errorf("build upstream request: %w", err)
 		}
-		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return s.doAnthropicUpstream(req, proxyURL, account, s.tlsFPProfileService.ResolveTLSProfile(account))
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
@@ -192,6 +197,7 @@ func (s *GatewayService) ForwardAsResponses(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
 		if isAnthropicCompatSafetyRejection(respBody) {
 			writeResponsesError(c, http.StatusForbidden, "permission_error", upstreamMsg)
 			MarkResponseCommitted(c)
@@ -200,10 +206,10 @@ func (s *GatewayService) ForwardAsResponses(
 
 		// Apply account policies even for statuses outside the default failover list.
 		shouldDisable := false
-		if s.rateLimitService != nil {
+		if !safeguardHit && s.rateLimitService != nil {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, mappedModel)
 		}
-		if shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode) {
+		if !safeguardHit && (shouldDisable || s.shouldFailoverUpstreamError(resp.StatusCode)) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -246,7 +252,14 @@ func (s *GatewayService) ForwardAsResponses(
 		}
 
 		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
-		writeResponsesError(c, statusCode, "server_error", message)
+		if account != nil && account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, respBody) && upstreamMsg != "" {
+			statusCode, message = http.StatusBadRequest, upstreamMsg
+		}
+		errCode := "server_error"
+		if statusCode == http.StatusBadRequest && GetOpsCyberPolicy(c) != nil {
+			errCode = "invalid_request_error"
+		}
+		writeResponsesError(c, statusCode, errCode, message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -267,6 +280,26 @@ func (s *GatewayService) ForwardAsResponses(
 		var sseErr *sseStreamErrorEventError
 		switch {
 		case errors.As(handleErr, &sseErr):
+			var partialUsage *ClaudeUsage
+			if result != nil {
+				partialUsage = &result.Usage
+			} else if sseErr.ObservedUsage != nil {
+				partialUsage = sseErr.ObservedUsage
+			}
+			if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(sseErr.RawData), partialUsage) {
+				msg := ""
+				if mark := GetOpsCyberPolicy(c); mark != nil {
+					msg = mark.Message
+				}
+				if msg == "" {
+					msg = "Request blocked by upstream safeguards"
+				}
+				setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
+				if c.Writer.Size() == writerSizeBeforeStream {
+					writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", msg)
+				}
+				return result, fmt.Errorf("claude safeguard: %s", msg)
+			}
 			policyErr := s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
 			if result != nil || c.Writer.Size() != writerSizeBeforeStream {
 				return result, errors.New("stream usage incomplete: upstream semantic stream failure")
@@ -289,6 +322,9 @@ func (s *GatewayService) ForwardAsResponses(
 	}
 
 	attachClaudeCodeMimicInjection(c, account, result)
+	if result != nil {
+		UpdateOpsCyberPolicyUsage(c, result.Usage.InputTokens+result.Usage.CacheCreationInputTokens+result.Usage.CacheReadInputTokens, result.Usage.OutputTokens)
+	}
 	return result, handleErr
 }
 
@@ -524,10 +560,11 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
+		MarkClaudeRefusalPayload(c, PlatformAnthropic, []byte(payload), &usage)
 		usage.observeAntiDistillationEvent([]byte(payload))
 		streamStatus.observeWithUsage(&event, payload, &usage)
 		// Stop queued success events after a terminal safety rejection.
-		if event.Type == "error" {
+		if event.Type == "error" || streamStatus.upstreamErrType != "" {
 			break
 		}
 
@@ -568,6 +605,8 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	}
 
 	if failure := streamStatus.failure(); failure != nil {
+		_ = resp.Body.Close()
+		isSafeguard := streamStatus.upstreamErrPayload != "" && MarkClaudeSafeguardError(c, PlatformAnthropic, http.StatusOK, []byte(streamStatus.upstreamErrPayload), &usage)
 		var sseErr *sseStreamErrorEventError
 		if errors.As(failure.err, &sseErr) && !usage.hasObservedTokens() && !isAnthropicCompatSafetyRejection([]byte(sseErr.RawData)) {
 			return nil, failure.err
@@ -587,6 +626,13 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		}
 		applyObservedGatewayResponseModel(c, result)
 		if !streamStatus.clientDisconnected {
+			if isSafeguard {
+				writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", failure.message)
+				if !usage.hasObservedTokens() {
+					result = nil
+				}
+				return result, failure.err
+			}
 			if isAnthropicCompatSafetyRejection([]byte(extractCompatFailurePayload(failure.err))) {
 				writeResponsesError(c, http.StatusForbidden, "permission_error", failure.message)
 				if !usage.hasObservedTokens() {
@@ -817,6 +863,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		observeAnthropicUpstreamResponseModel(c, []byte(payload))
 
 		observer.ObserveAnthropic([]byte(payload))
+		MarkClaudeRefusalPayload(c, PlatformAnthropic, []byte(payload), &usage)
 		stream.observeWithUsage(&event, payload, &usage)
 		if firstTokenMs == nil && (stream.sawMessageStart || stream.semanticContent) {
 			ms := int(time.Since(startTime).Milliseconds())
@@ -882,11 +929,17 @@ func writeResponsesStreamError(c *gin.Context, statusCode int, code, message str
 	return true
 }
 
+// When a slot-wait keepalive has already committed HTTP 200 text/event-stream
+// headers, emit a protocol-compliant response.failed SSE frame.
 func writeResponsesError(c *gin.Context, statusCode int, code, message string) {
 	if writeResponsesStreamError(c, statusCode, code, message) {
 		return
 	}
 	MarkResponseCommitted(c)
+	if gatewaySSEStarted(c) {
+		writePreOutputResponsesFailedSSE(c, statusCode, code, message)
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"code":    code,

@@ -297,6 +297,26 @@ export default {
 
   // Payment System
   payment: {
+    liandong: {
+      name: 'Liandong WeChat Pay',
+      checking: 'Checking WeChat Pay…',
+      disabled: 'This payment channel is disabled.',
+      unconfigured: 'This payment channel is not configured yet.',
+      proxy_error: 'The payment proxy is unavailable. Try again later.',
+      auth_expired: 'Merchant sign-in expired. Contact your administrator.',
+      challenge: 'Merchant verification is required. Try again later.',
+      offline: 'WeChat Pay is temporarily unavailable.',
+      failed: 'Could not check the channel. Try again later.',
+      choose: 'Select a top-up value first.',
+      scan: 'Scan with WeChat and wait for your balance to update.',
+      paid: 'Payment received. Redemption is in progress. Do not pay again.',
+      redeemed: 'Credited ${amount}.',
+      closed: 'Order closed.',
+      checkFailed: 'Order status is unconfirmed. Refresh to check and avoid paying twice.',
+      orderFailed: 'Order unconfirmed. Check your orders before paying again.',
+      cancel: 'Cancel order',
+      again: 'Top up again',
+    },
     uidTransferHelp: {
       open: 'View {method} top-up instructions',
       prepare: 'Register or sign in to the corresponding exchange app, complete any required account verification, and make sure you have enough available USDT.',
@@ -399,6 +419,8 @@ export default {
     paymentMethod: 'Payment Method',
     fee: 'Fee',
     estimatedPay: 'Estimated total',
+    waiverFrom: 'No site fee on top-ups of {amount} or more',
+    waiverApplied: 'Threshold of {amount} met. No site fee.',
     feeRangeHint: 'Fees vary between payment providers. The order determines the final fee and total.',
     stripePaymentMethod: 'Stripe payment method',
     providerFeeEstimateHint: 'Estimated using the global default fee. The actual total depends on the provider and payment method.',
@@ -423,6 +445,7 @@ export default {
       bsc: { bnb: 'BNB (BSC)' },
       ton: { gram: 'TON (TON)' },
       easypay: 'EasyPay',
+      qufu: 'Wanfubao',
       alipay: 'Alipay',
       wxpay: 'WeChat Pay',
       stripe: 'Stripe',

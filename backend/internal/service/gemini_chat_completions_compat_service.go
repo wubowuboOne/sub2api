@@ -30,6 +30,7 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 ) (*ForwardResult, error) {
+	account = account.withUpstreamRoute(ctx, APIProtocolChatCompletions, gjson.GetBytes(body, "model").String(), false)
 	if account.UsesGeminiUpstreamBridge() {
 		return s.forwardGeminiCompatible(ctx, c, account, body, APIProtocolChatCompletions)
 	}
@@ -196,7 +197,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsOpenAI(
 		if err := checkAPIKeyLongContextRequestBeforeForward(ctx, c, upstreamReq, originalModel, mappedModel); err != nil {
 			return nil, err
 		}
-		resp, err = s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return s.doGeminiUpstream(c, account, req, mappedModel, proxyURL)
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
 			return nil, s.handleUpstreamTransportError(ctx, c, account, err)
@@ -638,6 +641,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		clientToolRestorer = apicompat.NewResponsesClientToolStreamRestorer(opts.clientToolMapping)
 	}
 
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -812,7 +816,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 						}
 						observeNativeGeminiSearch(c, rawBytes)
 						grounding.Observe(geminiResp)
-						if u := extractGeminiUsage(rawBytes); u != nil {
+						if u := counters.observe(rawBytes); u != nil {
 							usage = *u
 						}
 

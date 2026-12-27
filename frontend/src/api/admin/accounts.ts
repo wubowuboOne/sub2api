@@ -91,6 +91,21 @@ export interface AccountListWithEtagResult {
   data: PaginatedResponse<AccountListItem> | null
 }
 
+export interface AccountAntiDistillationConfig {
+  enabled: boolean
+  pause_minutes: number
+}
+
+export async function getAntiDistillation(id: number): Promise<AccountAntiDistillationConfig> {
+  const { data } = await apiClient.get<AccountAntiDistillationConfig>(`/admin/accounts/${id}/anti-distillation`)
+  return data
+}
+
+export async function saveAntiDistillation(id: number, config: AccountAntiDistillationConfig): Promise<AccountAntiDistillationConfig> {
+  const { data } = await apiClient.put<AccountAntiDistillationConfig>(`/admin/accounts/${id}/anti-distillation`, config)
+  return data
+}
+
 export interface AccountUpstreamBillingRatesWithEtagResult {
   notModified: boolean
   etag: string | null
@@ -1184,6 +1199,19 @@ export async function probeOpenAICodexState(
   return data
 }
 
+export interface VideoReadProbeResult {
+  checked_at: number
+  next_at: number
+  supported?: boolean
+  http_status: number
+  error?: 'network' | 'configuration' | 'unexpected'
+}
+
+export async function probeVideoRead(id: number): Promise<VideoReadProbeResult> {
+  const { data } = await apiClient.post<VideoReadProbeResult>(`/admin/accounts/${id}/video-read-probe`, undefined, { timeout: 15_000 })
+  return data
+}
+
 export interface PersistentProbeResult {
   model?: string
   verdict: 'accepted' | 'rejected' | 'inconclusive'
@@ -1278,6 +1306,8 @@ export async function getOpenAIRequestTimezones(): Promise<{ default: string; ti
 }
 
 export const accountsAPI = {
+  getAntiDistillation,
+  saveAntiDistillation,
   getConcurrencySummary,
  getPerformance, savePerformance, releasePerformance, getPerformanceEvents,
   getOpenAIRequestTimezones,

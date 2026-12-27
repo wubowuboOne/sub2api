@@ -102,7 +102,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyCompatibilityWithInput(
 					return nil, buildErr
 				}
 			}
-			response, sendErr := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+			response, sendErr := sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+				return s.doAnthropicUpstream(req, proxyURL, account, s.tlsFPProfileService.ResolveTLSProfile(account))
+			})
 			s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, response, sendErr)
 			return response, sendErr
 		})

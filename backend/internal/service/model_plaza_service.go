@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 )
 
 // PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
@@ -27,13 +29,22 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
-	Name            string
-	Platform        string
-	Pricing         *ChannelModelPricing
-	OfficialPricing *PlazaOfficialPricing
+	TokenRates        *PlazaTokenRates
+	DefaultTokenRates *PlazaTokenRates
+	Profile           *CatalogProfile
+	Provider          string
+	TariffMode        string
+	PriceUnit         string // 按次价格实际对应的单位（秒、张等），空表示每次
+	PriceRules        *PlazaPriceRules
+	Name              string
+	Platform          string
+	Pricing           *ChannelModelPricing
+	OfficialPricing   *PlazaOfficialPricing
 	// V2 public defaults are independent of the group quote and its billing model.
 	DefaultPricing          *ChannelModelPricing
 	DefaultLongContextBasis ContextPricingBasis
+	// APIs are the client APIs that admit this model in this group (V2).
+	APIs []string
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -65,7 +76,10 @@ type PlazaGroup struct {
 	VideoRateMultiplier  float64
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
-	Models                    []PlazaModel
+	// StreamOnly and Client restrict how the group can be called.
+	StreamOnly bool
+	Client     string
+	Models     []PlazaModel
 }
 
 // ModelPlazaService 聚合模型广场数据。
@@ -156,6 +170,7 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 
 	officialMemo := make(map[string]*PlazaOfficialPricing)
 	defaults := make(plazaDefaultPrices)
+	facts := make(map[string]ModelFacts)
 	out := make([]PlazaGroup, 0, len(ids))
 	for i := range groups {
 		g := &groups[i]
@@ -169,6 +184,10 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 		if mode != ModelPlazaModeV2 {
 			for j := range models {
 				models[j].OfficialPricing = s.lookupOfficialPricing(ctx, models[j].Name, officialMemo)
+			}
+		} else {
+			for j := range models {
+				models[j].APIs = plazaModelAPIs(g, &models[j], s.modelFacts(models[j].Name, facts))
 			}
 		}
 		out = append(out, PlazaGroup{
@@ -190,6 +209,8 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 			VideoRateIndependent:      g.VideoRateIndependent,
 			VideoRateMultiplier:       g.VideoRateMultiplier,
 			LongContextPricingEnabled: g.LongContextPricingEnabled,
+			StreamOnly:                g.StreamOnly,
+			Client:                    plazaGroupClient(g),
 		})
 	}
 
@@ -200,6 +221,39 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func (s *ModelPlazaService) modelFacts(name string, memo map[string]ModelFacts) ModelFacts {
+	facts, ok := memo[name]
+	if !ok {
+		facts = s.pricingService.ModelFacts(name)
+		memo[name] = facts
+	}
+	return facts
+}
+
+// VisibleFacts describes the given public model IDs. Independent scores are
+// optional, and their source is returned only with them.
+func (s *ModelPlazaService) VisibleFacts(names []string, scores bool) (map[string]*ModelFacts, *ModelScoreSource) {
+	out := make(map[string]*ModelFacts, len(names))
+	var source *ModelScoreSource
+	for _, name := range names {
+		if _, done := out[name]; done {
+			continue
+		}
+		facts := s.pricingService.ModelFacts(name)
+		if !scores {
+			facts.Scores = nil
+		}
+		if len(facts.Scores) > 0 && source == nil {
+			value := loadModelBenchmarks().source
+			source = &value
+		}
+		if !facts.empty() {
+			out[name] = &facts
+		}
+	}
+	return out, source
 }
 
 func (s *ModelPlazaService) plazaAccounts(ctx context.Context, ids []int64) (map[int64][]Account, error) {
@@ -273,6 +327,12 @@ func (s *ModelPlazaService) pricedGroupModels(ctx context.Context, g *Group, cha
 			if !ok {
 				return
 			}
+			// Only disclose operator-supplied metadata of the public model.
+			// Mapped/internal model descriptions and identifiers stay private.
+			m.Profile, m.Provider = s.pricingService.catalogProfile(name)
+			if m.Profile != nil && m.Profile.Status == "hidden" {
+				return
+			}
 			m.Name = name // Keep the public ID for display, permissions and metrics.
 			seen[key] = true
 			models = append(models, m)
@@ -343,6 +403,31 @@ func (s *ModelPlazaService) plazaQuote(ctx context.Context, g *Group, prices *ch
 	if !channelModelPricingHasExplicitRate(m.Pricing) {
 		override := matchGroupModelPricingModeForPlatform(g, key.name, "", key.platform)
 		if !channelModelPricingHasExplicitRate(override) {
+			if card := s.pricingService.GetIdentifiedModelPricing(key.name); card != nil && card.operatorRule != nil {
+				if card.operatorRule.err != nil || plazaHostedClaudeAlias(key) {
+					return PlazaModel{}, false
+				}
+				m.TariffMode, m.PriceUnit = card.operatorRule.tariff.Mode, card.operatorRule.tariff.Unit
+				m.TokenRates = publicTokenRates(card)
+				if m.TariffMode == "rules" {
+					m.PriceRules = card.operatorRule.publicRules(card.basePricing(), timezone.Now())
+					_, m.LongContextBasis = card.operatorRule.displayPrices(card.basePricing())
+				}
+				previous := m.Pricing
+				m.Pricing = catalogDisplayCard(card)
+				if override != nil {
+					previous = override
+				} else if previous != nil {
+					m.TimePricing = resolvedTimePricingSchedule(&ResolvedPricing{channelPricing: previous, Source: PricingSourceChannel})
+				}
+				if previous != nil && m.Pricing != nil {
+					m.Pricing.ReasoningEffortMultipliers = reasoningEffortMultipliersFromPricing(previous)
+				}
+				if m.Pricing == nil {
+					return PlazaModel{}, false
+				}
+				return m, true
+			}
 			base := s.plazaDefaultPrice(g, key, defaults)
 			if base == nil {
 				return PlazaModel{}, false
@@ -436,38 +521,52 @@ func plazaIntervalsFromTiers(tiers []ContextPricingTier) []PricingInterval {
 }
 
 // plazaImageDisplayPricing 为图片计费模型合成展示定价，使档位价与实收口径一致：
-// 每档（1K/2K/4K）单价 = 分组图片价 > 渠道同档位价 > 渠道默认按次价，无价的档不展示。
-// 分组未配任何图片价、或定价非图片模式时原样返回。返回克隆，不修改入参
-// （渠道定价指针指向缓存共享数据）。
+//   - 1K/2K/4K 单价 = 分组图片价 > 渠道同档位价 > 渠道默认按次价；
+//   - 8K 仅在分组图片价或渠道 8K 档位价显式配置时展示（不回落到渠道默认按次价）；
+//   - 无价的档不展示；分组未配任何图片价或定价非图片模式时原样返回。
+//
+// 返回克隆，不修改入参（渠道定价指针指向缓存共享数据）。
 func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPricing {
 	if p == nil || g == nil || p.BillingMode != BillingModeImage {
 		return p
 	}
-	if g.ImagePrice1K == nil && g.ImagePrice2K == nil && g.ImagePrice4K == nil {
+	if g.ImagePrice1K == nil && g.ImagePrice2K == nil && g.ImagePrice4K == nil && g.ImagePrice8K == nil {
 		return p
 	}
-	channelTierPrice := func(label string) *float64 {
+	channelExplicitTierPrice := func(label string) *float64 {
 		for i := range p.Intervals {
 			if p.Intervals[i].TierLabel == label && p.Intervals[i].PerRequestPrice != nil {
 				return p.Intervals[i].PerRequestPrice
 			}
 		}
+		return nil
+	}
+	channelTierPrice := func(label string) *float64 {
+		if explicit := channelExplicitTierPrice(label); explicit != nil {
+			return explicit
+		}
 		return p.PerRequestPrice
 	}
 	tiers := []struct {
-		label      string
-		groupPrice *float64
+		label            string
+		groupPrice       *float64
+		fallbackToPerReq bool
 	}{
-		{"1K", g.ImagePrice1K},
-		{"2K", g.ImagePrice2K},
-		{"4K", g.ImagePrice4K},
+		{"1K", g.ImagePrice1K, true},
+		{"2K", g.ImagePrice2K, true},
+		{"4K", g.ImagePrice4K, true},
+		{"8K", g.ImagePrice8K, false},
 	}
 	clone := *p
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))
 	for i, t := range tiers {
 		price := t.groupPrice
 		if price == nil {
-			price = channelTierPrice(t.label)
+			if t.fallbackToPerReq {
+				price = channelTierPrice(t.label)
+			} else {
+				price = channelExplicitTierPrice(t.label)
+			}
 		}
 		if price == nil {
 			continue
@@ -498,7 +597,7 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 		officialModel = "deepseek-v4-pro"
 	}
 	var result *PlazaOfficialPricing
-	if mp, err := s.billingService.GetModelPricing(officialModel); err == nil && mp != nil {
+	if mp, err := s.billingService.GetModelPricing(officialModel); err == nil && mp != nil && mp.operatorRule == nil {
 		result = &PlazaOfficialPricing{
 			Currency:        "USD",
 			InputPrice:      nonZeroPtr(mp.InputPricePerToken),

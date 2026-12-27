@@ -67,8 +67,9 @@
       {{ t('modelPlaza.loadFailed') }}
     </div>
     <PlazaCatalog
-      v-else-if="isCatalog" v-model:search="searchQuery"
+      v-else-if="isCatalog" v-model:search="searchQuery" v-model:query="query"
       :entries="catalog" :price-display="priceDisplay" :performance-enabled="response?.performance_enabled"
+      :score-source="response?.score_source"
     />
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
@@ -112,6 +113,7 @@ import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
 import { hasPlazaCurrencyRates, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
 import { buildCatalog } from './plazaCatalog'
+import type { PlazaQuery } from './plazaQuery'
 import type { ModelPlazaMode } from '@/types'
 
 const PlazaCatalog = defineAsyncComponent(() => import('./PlazaCatalog.vue'))
@@ -125,6 +127,7 @@ const props = defineProps<{
   embedded?: boolean
 }>()
 
+const query = defineModel<PlazaQuery>('query', { default: () => ({}) })
 const { t } = useI18n()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
@@ -147,11 +150,11 @@ const exchangeRateLabel = computed(() => priceDisplay.value?.usdToCny.toLocaleSt
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
-const searchQuery = ref('')
+const searchQuery = ref(query.value.q ?? '')
 
 const isCatalog = computed(() => props.mode === 'v2')
 const populatedGroupCount = computed(() => props.response?.groups.filter(g => g.models.length).length ?? 0)
-const catalog = computed(() => buildCatalog(props.response?.groups ?? []))
+const catalog = computed(() => buildCatalog(props.response?.groups ?? [], props.response ?? {}))
 const searchActive = computed(() => searchQuery.value.trim() !== '')
 
 const descriptionHtml = computed(() => {
@@ -191,7 +194,11 @@ watch(rates, (list) => {
 })
 
 const filteredGroups = computed(() => {
-  let groups = props.response?.groups ?? []
+  let groups = (props.response?.groups ?? []).flatMap(group => {
+    if (!group.models.some(model => model.profile?.status === 'hidden')) return [group]
+    const models = group.models.filter(model => model.profile?.status !== 'hidden')
+    return models.length ? [{ ...group, models }] : []
+  })
   if (selectedPlatform.value !== 'all') {
     groups = groups.filter((g) => g.platform === selectedPlatform.value)
   }
@@ -205,7 +212,7 @@ const filteredGroups = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
   if (q) {
     groups = groups
-      .map((g) => ({ ...g, models: g.models.filter((m) => m.name.toLowerCase().includes(q)) }))
+      .map((g) => ({ ...g, models: g.models.filter((m) => [m.name, m.profile?.display_name || '', m.provider || '', ...(m.profile?.tags || []), ...(m.profile?.endpoints || [])].some(value => value.toLowerCase().includes(q))) }))
       .filter((g) => g.models.length > 0)
   }
   // 专属倍率会改变生效值,不能只依赖后端按默认倍率的排序。

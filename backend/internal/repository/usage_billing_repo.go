@@ -13,6 +13,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 type usageBillingRepository struct {
@@ -118,7 +119,7 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, nil, err
 	}
-	if err := writeUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued); err != nil {
+	if err := writeUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued, decimal.Zero); err != nil {
 		return nil, nil, err
 	}
 	if usage != nil {
@@ -149,11 +150,11 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 }
 
 func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
-	return writeUsageBillingQuote(ctx, tx, cmd, false)
+	return writeUsageBillingQuote(ctx, tx, cmd, false, decimal.Zero)
 }
 
-func writeUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool) error {
-	if err := insertAgentSettlement(ctx, tx, cmd); err != nil {
+func writeUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool, laterDebits decimal.Decimal) error {
+	if err := insertAgentSettlement(ctx, tx, cmd, laterDebits); err != nil {
 		return err
 	}
 	if cmd.QuotedActualCost == nil {
@@ -673,7 +674,7 @@ const usageBillingAPIKeyQuotaUpdate = `
 				ELSE status
 			END,
 			updated_at = NOW()
-		WHERE id = $2 AND (deleted_at IS NULL OR key LIKE 'app:%')`
+		WHERE id = $2 AND (deleted_at IS NULL OR key LIKE 'app:%' OR key LIKE 'sk-app.%')`
 
 func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
 	var exhausted bool
@@ -693,10 +694,10 @@ func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKe
 	res, err := tx.ExecContext(ctx, `
 		UPDATE api_keys SET
 			usage_5h = CASE WHEN window_5h_start IS NOT NULL AND window_5h_start + INTERVAL '5 hours' <= NOW() THEN $1 ELSE usage_5h + $1 END,
-			usage_1d = CASE WHEN window_1d_start IS NOT NULL AND window_1d_start + INTERVAL '24 hours' <= NOW() THEN $1 ELSE usage_1d + $1 END,
+			usage_1d = CASE WHEN window_1d_start IS NULL OR window_1d_start < `+apiKeyDaySQL+` THEN $1 ELSE usage_1d + $1 END,
 			usage_7d = CASE WHEN window_7d_start IS NOT NULL AND window_7d_start + INTERVAL '7 days' <= NOW() THEN $1 ELSE usage_7d + $1 END,
 			window_5h_start = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= NOW() THEN NOW() ELSE window_5h_start END,
-			window_1d_start = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= NOW() THEN date_trunc('day', NOW()) ELSE window_1d_start END,
+			window_1d_start = GREATEST(window_1d_start, `+apiKeyDaySQL+`),
 			window_7d_start = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= NOW() THEN date_trunc('day', NOW()) ELSE window_7d_start END,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL

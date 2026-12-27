@@ -395,6 +395,8 @@ type GrokVideoPendingBilling struct {
 	// first official done+video.url observation (status poll or content download),
 	// not the latency of that single discovery request alone.
 	CreatedAt string `json:"created_at,omitempty"`
+	// PricingRequest holds the create request's fields that price rules read.
+	PricingRequest *PricingRequest `json:"pricing_request,omitempty"`
 }
 
 // GrokVideoPendingCreatedAtNow formats a create-accept timestamp for pending billing.
@@ -1248,16 +1250,35 @@ func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, cont
 func canonicalizeGrokMediaImageURLFields(body []byte, fields ...string) ([]byte, error) {
 	out := body
 	for _, field := range fields {
-		value := gjson.GetBytes(out, field)
+		value := parseRawJSONView(out).Get(field)
 		if !value.Exists() {
 			continue
 		}
 		if value.IsArray() {
-			for index := range value.Array() {
-				var err error
-				out, err = canonicalizeGrokMediaImageURLObject(out, fmt.Sprintf("%s.%d", field, index))
+			var edits []jsonSpanEdit
+			var editErr error
+			value.ForEach(func(_, item gjson.Result) bool {
+				if !item.IsObject() {
+					return true
+				}
+				rewritten, changed, err := canonicalizeGrokMediaImageURLItemRaw(item)
 				if err != nil {
-					return nil, err
+					editErr = err
+					return false
+				}
+				if changed {
+					if edit, ok := newJSONSpanEdit(item, rewritten); ok {
+						edits = append(edits, edit)
+					}
+				}
+				return true
+			})
+			if editErr != nil {
+				return nil, editErr
+			}
+			if len(edits) > 0 {
+				if next, ok := applyJSONSpanEdits(out, edits); ok {
+					out = next
 				}
 			}
 			continue
@@ -1269,6 +1290,26 @@ func canonicalizeGrokMediaImageURLFields(body []byte, fields ...string) ([]byte,
 		}
 	}
 	return out, nil
+}
+
+func canonicalizeGrokMediaImageURLItemRaw(item gjson.Result) (string, bool, error) {
+	legacy := item.Get("image_url")
+	if !legacy.Exists() {
+		return "", false, nil
+	}
+	updated := item.Raw
+	if strings.TrimSpace(item.Get("url").String()) == "" {
+		next, err := sjson.Set(updated, "url", legacy.Value())
+		if err != nil {
+			return "", false, fmt.Errorf("normalize grok media image url: %w", err)
+		}
+		updated = next
+	}
+	updated, err := sjson.Delete(updated, "image_url")
+	if err != nil {
+		return "", false, fmt.Errorf("remove legacy grok media image url: %w", err)
+	}
+	return updated, updated != item.Raw, nil
 }
 
 func canonicalizeGrokMediaImageURLObject(body []byte, path string) ([]byte, error) {

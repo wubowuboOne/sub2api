@@ -62,10 +62,87 @@ type RecordUsageInput struct {
 	SessionID          string             // 客户端显式会话标识（session_id / X-Session-Id 等请求头），仅用于用量行会话关联
 	RequestPayloadHash string             // 请求体语义哈希，用于降低 request_id 误复用时的静默误去重风险
 	ForceCacheBilling  bool               // 强制缓存计费：将 input_tokens 转为 cache_read 计费（用于粘性会话切换）
+	CyberBlocked       bool               // 上游安全策略/Safeguard 命中：写入 request_type=cyber
 	APIKeyService      APIKeyQuotaUpdater // 可选：用于更新API Key配额
 	QuotaPlatform      string             // user×platform 配额计量平台：handler 在请求 ctx 内经 QuotaPlatform() 算定后传入（后扣运行在 worker 池 background ctx 上，取不到 ForcePlatform）
 
 	ChannelUsageFields // 渠道映射信息（由 handler 在 Forward 前解析）
+}
+
+// GatewayCyberPolicyUsageInput carries fields for recording a cyber/safeguard
+// usage row when GatewayService.Forward* exited with an error and nil result.
+type GatewayCyberPolicyUsageInput struct {
+	APIKey             *APIKey
+	Account            *Account
+	Subscription       *UserSubscription
+	QuotaPlatform      string
+	RequestID          string
+	Model              string
+	UpstreamModel      string
+	PricingAt          time.Time
+	Stream             bool
+	InputTokens        int
+	OutputTokens       int
+	InboundEndpoint    string
+	UpstreamEndpoint   string
+	UserAgent          string
+	IPAddress          string
+	SessionID          string
+	RequestPayloadHash string
+	APIKeyService      APIKeyQuotaUpdater
+	ChannelUsageFields
+}
+
+// RecordCyberPolicyUsageLog writes a request_type=cyber usage row on the
+// Anthropic/generic billing pipeline when an upstream safeguard rejection
+// terminated Forward before normal RecordUsage ran.
+func (s *GatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in GatewayCyberPolicyUsageInput) {
+	if s == nil || in.APIKey == nil || in.APIKey.User == nil || in.Account == nil || strings.TrimSpace(in.Model) == "" {
+		return
+	}
+	// A rejected stream can end before the provider emits any measured usage.
+	// The moderation event is recorded separately from billing.
+	if in.Stream && in.InputTokens <= 0 && in.OutputTokens <= 0 {
+		return
+	}
+	upstreamModel := strings.TrimSpace(in.UpstreamModel)
+	if upstreamModel == "" {
+		if mapped := strings.TrimSpace(in.ChannelMappedModel); mapped != "" {
+			upstreamModel = in.Account.GetMappedModel(mapped)
+		} else {
+			upstreamModel = in.Account.GetMappedModel(in.Model)
+		}
+	}
+	result := &ForwardResult{
+		RequestID:     in.RequestID,
+		Model:         in.Model,
+		UpstreamModel: upstreamModel,
+		Stream:        in.Stream,
+		Usage: ClaudeUsage{
+			InputTokens:  in.InputTokens,
+			OutputTokens: in.OutputTokens,
+		},
+	}
+	if err := s.RecordUsage(ctx, &RecordUsageInput{
+		Result:             result,
+		APIKey:             in.APIKey,
+		User:               in.APIKey.User,
+		Account:            in.Account,
+		Subscription:       in.Subscription,
+		PricingAt:          in.PricingAt,
+		InboundEndpoint:    in.InboundEndpoint,
+		UpstreamEndpoint:   in.UpstreamEndpoint,
+		UserAgent:          in.UserAgent,
+		IPAddress:          in.IPAddress,
+		SessionID:          in.SessionID,
+		RequestPayloadHash: in.RequestPayloadHash,
+		CyberBlocked:       true,
+		APIKeyService:      in.APIKeyService,
+		QuotaPlatform:      in.QuotaPlatform,
+		ChannelUsageFields: in.ChannelUsageFields,
+	}); err != nil {
+		logger.LegacyPrintf("service.gateway", "cyber/safeguard usage record failed: request_id=%s err=%v", in.RequestID, err)
+	}
 }
 
 // APIKeyQuotaUpdater defines the interface for updating API Key quota and rate limit usage
@@ -146,7 +223,7 @@ func QuotaPlatform(ctx context.Context, apiKey *APIKey) string {
 
 func (p *postUsageBillingParams) shouldDeductAPIKeyQuota() bool {
 	// Managed keys retain cumulative spend when an app later sets a cap.
-	return p.Cost.ActualCost > 0 && (p.APIKey.Quota > 0 || strings.HasPrefix(p.APIKey.Key, "app:")) && p.APIKeyService != nil
+	return p.Cost.ActualCost > 0 && (p.APIKey.Quota > 0 || (strings.HasPrefix(p.APIKey.Key, "app:") || strings.HasPrefix(p.APIKey.Key, "sk-app."))) && p.APIKeyService != nil
 }
 
 func (p *postUsageBillingParams) shouldUpdateRateLimits() bool {
@@ -269,6 +346,7 @@ func isForcedUsageBillingRequestID(requestID string) bool {
 		strings.HasPrefix(id, "grok_audio:") ||
 		strings.HasPrefix(id, "grok_realtime:") ||
 		strings.HasPrefix(id, "deepseek_tools:") ||
+		strings.HasPrefix(id, customAPIBillingPrefix) ||
 		strings.HasPrefix(id, GeminiCachedContentUsageRequestIDPrefix)
 }
 
@@ -801,6 +879,7 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		SessionID:          input.SessionID,
 		RequestPayloadHash: input.RequestPayloadHash,
 		ForceCacheBilling:  input.ForceCacheBilling,
+		CyberBlocked:       input.CyberBlocked,
 		APIKeyService:      input.APIKeyService,
 		QuotaPlatform:      input.QuotaPlatform,
 		ChannelUsageFields: input.ChannelUsageFields,
@@ -822,6 +901,7 @@ type recordUsageCoreInput struct {
 	SessionID          string
 	RequestPayloadHash string
 	ForceCacheBilling  bool
+	CyberBlocked       bool
 	APIKeyService      APIKeyQuotaUpdater
 	QuotaPlatform      string
 	ChannelUsageFields
@@ -947,6 +1027,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
 	result.Usage.useCompactionBillingTop()
 	ApplyForwardImageBillingResolution(result)
+	result.ServiceTier = sentAnthropicTier(ctx, account, upstreamSentModel(result.Model, result.UpstreamModel), result.ServiceTier)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
 	// 仅在管理员开启估算扣减且本次补入身份句时扣减用量。
@@ -1014,7 +1095,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 计算费用
-	cost := s.calculateRecordUsageCost(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	cost, err := s.calculateRecordUsageCostForSettlement(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	if err != nil {
+		return err
+	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedResponseModelPricing
 	// + responseModelBillingAdoptable。任一条件不满足都静默回落基线，即开启本模式前的
@@ -1219,19 +1303,19 @@ func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *AP
 }
 
 // cacheStoragePrice 返回计费模型的显式缓存存储单价；计费模型未配置时依次回退到实际转发模型与请求模型。
-func (s *GatewayService) cacheStoragePrice(result *ForwardResult, billingModel string) float64 {
+func (s *GatewayService) cacheStoragePrice(result *ForwardResult, billingModel string) (float64, bool) {
 	if s.billingService == nil {
-		return 0
+		return 0, false
 	}
 	for _, model := range []string{billingModel, result.UpstreamModel, result.Model} {
 		if strings.TrimSpace(model) == "" {
 			continue
 		}
-		if price := s.billingService.CacheStoragePricePerTokenHour(model); price > 0 {
-			return price
+		if price, configured := s.billingService.cacheStorageRate(model); configured {
+			return price, true
 		}
 	}
-	return 0
+	return 0, false
 }
 
 // cacheStorageCost 返回 result 的显式缓存存储费（USD，倍率前）。
@@ -1239,7 +1323,8 @@ func (s *GatewayService) cacheStorageCost(result *ForwardResult, billingModel st
 	if result.CacheStorageTokenHours <= 0 {
 		return 0
 	}
-	return result.CacheStorageTokenHours * s.cacheStoragePrice(result, billingModel)
+	price, _ := s.cacheStoragePrice(result, billingModel)
+	return result.CacheStorageTokenHours * price
 }
 
 // isCacheStorageOnlyResult 判断 result 是否只有显式缓存存储费（延长有效期）：不含 token 用量，不算一次模型请求。
@@ -1253,11 +1338,12 @@ func isCacheStorageOnlyResult(result *ForwardResult) bool {
 // CacheStoragePriced 判断 RecordUsage 对 input.Result 采用的计费模型（含回退候选）是否配置了显式缓存存储单价。
 func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUsageInput) bool {
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields, input.Account)
-	return s.cacheStoragePrice(input.Result, billingModel) > 0
+	_, configured := s.cacheStoragePrice(input.Result, billingModel)
+	return configured
 }
 
 // QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
-func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) float64 {
+func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) (float64, error) {
 	if input.APIKey != nil && input.APIKey.AgentPricing != nil {
 		ctx = WithAgentBillingTerms(ctx, input.APIKey.AgentPricing)
 	}
@@ -1268,11 +1354,11 @@ func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageI
 	}
 	multiplier, imageMultiplier, pricingAt := s.recordUsageMultipliers(ctx, input.APIKey, user, input.PricingAt, input.Account)
 	billingModel := s.recordUsageBillingModel(ctx, input.APIKey, input.Result, input.ChannelUsageFields, input.Account)
-	cost := s.calculateRecordUsageCost(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
-	if cost == nil {
-		return 0
+	cost, err := s.calculateRecordUsageCostForSettlement(ctx, input.Result, input.APIKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	if err != nil || cost == nil {
+		return 0, err
 	}
-	return agentQuotedCost(input.APIKey, cost.ActualCost)
+	return agentQuotedCost(input.APIKey, cost.ActualCost), nil
 }
 
 // addCacheStorageToAccountStatsCost 把显式缓存存储费按官方价叠加到账号统计成本。
@@ -1302,7 +1388,7 @@ func applyUpstreamPriceFactor(cost *CostBreakdown, result *ForwardResult) {
 	applyCostBreakdownMultiplier(cost, result.upstreamPriceFactor())
 }
 
-// calculateRecordUsageCost 根据请求类型计算费用。
+// calculateRecordUsageCost 仅用于试算和可选的价格比较，无法计价时返回 nil。
 func (s *GatewayService) calculateRecordUsageCost(
 	ctx context.Context,
 	result *ForwardResult,
@@ -1312,15 +1398,32 @@ func (s *GatewayService) calculateRecordUsageCost(
 	imageMultiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
+	cost, _ := s.calculateRecordUsageCostForSettlement(ctx, result, apiKey, billingModel, multiplier, imageMultiplier, pricingAt)
+	return cost
+}
+
+func (s *GatewayService) calculateRecordUsageCostForSettlement(
+	ctx context.Context,
+	result *ForwardResult,
+	apiKey *APIKey,
+	billingModel string,
+	multiplier, imageMultiplier float64,
+	pricingAt time.Time,
+) (*CostBreakdown, error) {
 	// 图片生成：渠道定价为 token 计费时走 token 路径，否则走图片计费。
 	// 分组按张计费开关只对专用图片端点生效，混合请求仍按 token 计费。
 	if result.ImageCount > 0 {
 		// Explicit group/channel token cards own pricing in this fork. The new
 		// image switch controls image fallback, never overrides an operator card.
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
-			return s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			cost, err := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			if err != nil {
+				return nil, err
+			}
+			applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+			return cost, nil
 		}
-		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier)
+		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), nil
 	}
 
 	// Voice audio (TTS / STT / realtime) when present on the forward result.
@@ -1335,11 +1438,11 @@ func (s *GatewayService) calculateRecordUsageCost(
 				ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 			})
 			if err == nil {
-				return cost
+				return cost, nil
 			}
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier)
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier), nil
 	}
 
 	// Token 计费；SearchCount 为叠加 surcharge（不替代 token）。纯存储费不是一次模型请求，不计 token / 按次费用。
@@ -1347,7 +1450,11 @@ func (s *GatewayService) calculateRecordUsageCost(
 	if isCacheStorageOnlyResult(result) {
 		tokenCost = &CostBreakdown{}
 	} else {
-		tokenCost = s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+		var err error
+		tokenCost, err = s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+		if err != nil {
+			return nil, err
+		}
 		if s.upstreamPriceFactorApplies(ctx, result, apiKey, billingModel) {
 			applyUpstreamPriceFactor(tokenCost, result)
 		}
@@ -1360,7 +1467,7 @@ func (s *GatewayService) calculateRecordUsageCost(
 		searchCost := s.billingService.CalculateSearchCost(result.SearchCount, price, multiplier)
 		if searchCost != nil && (searchCost.TotalCost > 0 || searchCost.ActualCost > 0) {
 			if tokenCost == nil {
-				return searchCost
+				return searchCost, nil
 			}
 			tokenCost.TotalCost += searchCost.TotalCost
 			tokenCost.ActualCost += searchCost.ActualCost
@@ -1374,7 +1481,7 @@ func (s *GatewayService) calculateRecordUsageCost(
 		tokenCost.TotalCost += storageCost
 		tokenCost.ActualCost += storageCost * multiplier
 	}
-	return tokenCost
+	return tokenCost, nil
 }
 
 // channelModelPricingHasExplicitRate 判断渠道/分组定价卡片是否显式配置了单价（而非仅配置倍率）。
@@ -1628,6 +1735,11 @@ func (usage ClaudeUsage) billingUsageTokens() UsageTokens {
 		CacheCreation5mTokens: usage.CacheCreation5mTokens,
 		CacheCreation1hTokens: usage.CacheCreation1hTokens,
 		ImageOutputTokens:     usage.ImageOutputTokens,
+		ImageInputTokens:      min(max(usage.ImageInputTokens, 0), max(usage.InputTokens, 0)),
+		ImageCacheReadTokens:  min(max(usage.ImageCacheReadTokens, 0), max(usage.CacheReadInputTokens, 0)),
+		AudioInputTokens:      min(max(usage.AudioInputTokens, 0), max(usage.InputTokens-min(max(usage.ImageInputTokens, 0), max(usage.InputTokens, 0)), 0)),
+		AudioCacheReadTokens:  min(max(usage.AudioCacheReadTokens, 0), max(usage.CacheReadInputTokens-min(max(usage.ImageCacheReadTokens, 0), max(usage.CacheReadInputTokens, 0)), 0)),
+		AudioOutputTokens:     min(max(usage.AudioOutputTokens, 0), max(usage.OutputTokens-min(max(usage.ImageOutputTokens, 0), max(usage.OutputTokens, 0)), 0)),
 	}
 	return tokens
 }
@@ -1641,7 +1753,7 @@ func (s *GatewayService) calculateTokenCost(
 	billingModel string,
 	multiplier float64,
 	pricingAt time.Time,
-) *CostBreakdown {
+) (*CostBreakdown, error) {
 	usage := result.Usage
 	usage.useCompactionBillingTop()
 
@@ -1665,11 +1777,14 @@ func (s *GatewayService) calculateTokenCost(
 	}
 	cost, err := s.billingService.calculateAnthropicStepCosts(req, usage)
 	if err != nil {
+		if errors.Is(err, errUnbillableCatalogTariff) {
+			return nil, err
+		}
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
-		return &CostBreakdown{ActualCost: 0}
+		return &CostBreakdown{ActualCost: 0}, nil
 	}
 	applyModelBillingMultiplier(cost, s.settingService.modelBillingConfigForUsage(ctx), billingModel, apiKey.GroupID)
-	return cost
+	return cost, nil
 }
 
 // buildRecordUsageLog 构建使用日志并设置计费模式。
@@ -1692,6 +1807,16 @@ func (s *GatewayService) buildRecordUsageLog(
 	durationMs := int(result.Duration.Milliseconds())
 	requestID := resolveUsageBillingRequestID(ctx, result.RequestID)
 	sentModel := upstreamSentModel(result.Model, result.UpstreamModel)
+	if result.geminiImageOutputObserved && result.ImageCount > 0 && result.Usage.ImageOutputTokens <= 0 &&
+		cost != nil && cost.BillingMode == string(BillingModeToken) {
+		slog.Warn("gemini_image_output_tokens_missing",
+			"account_id", account.ID,
+			"request_id", requestID,
+			"sent_model", sentModel,
+			"image_count", result.ImageCount,
+			"output_tokens", result.Usage.OutputTokens,
+		)
+	}
 	if result.UpstreamResponseModelConflict {
 		slog.Warn("upstream_response_model_conflict",
 			"platform", account.Platform,
@@ -1752,8 +1877,11 @@ func (s *GatewayService) buildRecordUsageLog(
 		SubscriptionID:           optionalSubscriptionID(subscription),
 		CreatedAt:                time.Now(),
 	}
-	if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
-		usageLog.RateMultiplier = imageMultiplier
+	if result.ImageCount > 0 {
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
+	}
+	if input.CyberBlocked {
+		usageLog.RequestType = RequestTypeCyberBlocked
 	}
 	if cost != nil {
 		usageLog.InputCost = cost.InputCost
@@ -1764,6 +1892,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		usageLog.TotalCost = cost.TotalCost
 		usageLog.ActualCost = cost.ActualCost
 		usageLog.LongContextBillingApplied = cost.LongContextBillingApplied
+		usageLog.BillingTier = cost.billingTierLabel()
 	}
 
 	return usageLog

@@ -30,6 +30,10 @@ const (
 	FieldI18n = "i18n"
 	// FieldRateMultiplier holds the string denoting the rate_multiplier field in the database.
 	FieldRateMultiplier = "rate_multiplier"
+	// FieldSubsiteDistributable holds the string denoting the subsite_distributable field in the database.
+	FieldSubsiteDistributable = "subsite_distributable"
+	// FieldSubsiteMinRateMultiplier holds the string denoting the subsite_min_rate_multiplier field in the database.
+	FieldSubsiteMinRateMultiplier = "subsite_min_rate_multiplier"
 	// FieldPeakRateEnabled holds the string denoting the peak_rate_enabled field in the database.
 	FieldPeakRateEnabled = "peak_rate_enabled"
 	// FieldPeakStart holds the string denoting the peak_start field in the database.
@@ -62,6 +66,8 @@ const (
 	FieldAllowBatchImageGeneration = "allow_batch_image_generation"
 	// FieldImageCountBilling holds the string denoting the image_count_billing field in the database.
 	FieldImageCountBilling = "image_count_billing"
+	// FieldAPIFormats holds the string denoting the api_formats field in the database.
+	FieldAPIFormats = "api_formats"
 	// FieldImageRateIndependent holds the string denoting the image_rate_independent field in the database.
 	FieldImageRateIndependent = "image_rate_independent"
 	// FieldImageRateMultiplier holds the string denoting the image_rate_multiplier field in the database.
@@ -72,6 +78,8 @@ const (
 	FieldImagePrice2k = "image_price_2k"
 	// FieldImagePrice4k holds the string denoting the image_price_4k field in the database.
 	FieldImagePrice4k = "image_price_4k"
+	// FieldImagePrice8k holds the string denoting the image_price_8k field in the database.
+	FieldImagePrice8k = "image_price_8k"
 	// FieldBatchImageDiscountMultiplier holds the string denoting the batch_image_discount_multiplier field in the database.
 	FieldBatchImageDiscountMultiplier = "batch_image_discount_multiplier"
 	// FieldBatchImageHoldMultiplier holds the string denoting the batch_image_hold_multiplier field in the database.
@@ -252,6 +260,8 @@ var Columns = []string{
 	FieldDescription,
 	FieldI18n,
 	FieldRateMultiplier,
+	FieldSubsiteDistributable,
+	FieldSubsiteMinRateMultiplier,
 	FieldPeakRateEnabled,
 	FieldPeakStart,
 	FieldPeakEnd,
@@ -268,11 +278,13 @@ var Columns = []string{
 	FieldAllowImageGeneration,
 	FieldAllowBatchImageGeneration,
 	FieldImageCountBilling,
+	FieldAPIFormats,
 	FieldImageRateIndependent,
 	FieldImageRateMultiplier,
 	FieldImagePrice1k,
 	FieldImagePrice2k,
 	FieldImagePrice4k,
+	FieldImagePrice8k,
 	FieldBatchImageDiscountMultiplier,
 	FieldBatchImageHoldMultiplier,
 	FieldVideoRateIndependent,
@@ -363,6 +375,8 @@ var (
 	DefaultI18n domain.GroupI18n
 	// DefaultRateMultiplier holds the default value on creation for the "rate_multiplier" field.
 	DefaultRateMultiplier float64
+	// DefaultSubsiteDistributable holds the default value on creation for the "subsite_distributable" field.
+	DefaultSubsiteDistributable bool
 	// DefaultPeakRateEnabled holds the default value on creation for the "peak_rate_enabled" field.
 	DefaultPeakRateEnabled bool
 	// DefaultPeakStart holds the default value on creation for the "peak_start" field.
@@ -399,6 +413,8 @@ var (
 	DefaultAllowBatchImageGeneration bool
 	// DefaultImageCountBilling holds the default value on creation for the "image_count_billing" field.
 	DefaultImageCountBilling bool
+	// DefaultAPIFormats holds the default value on creation for the "api_formats" field.
+	DefaultAPIFormats []string
 	// DefaultImageRateIndependent holds the default value on creation for the "image_rate_independent" field.
 	DefaultImageRateIndependent bool
 	// DefaultImageRateMultiplier holds the default value on creation for the "image_rate_multiplier" field.
@@ -531,6 +547,16 @@ func ByRateMultiplier(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRateMultiplier, opts...).ToFunc()
 }
 
+// BySubsiteDistributable orders the results by the subsite_distributable field.
+func BySubsiteDistributable(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteDistributable, opts...).ToFunc()
+}
+
+// BySubsiteMinRateMultiplier orders the results by the subsite_min_rate_multiplier field.
+func BySubsiteMinRateMultiplier(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteMinRateMultiplier, opts...).ToFunc()
+}
+
 // ByPeakRateEnabled orders the results by the peak_rate_enabled field.
 func ByPeakRateEnabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPeakRateEnabled, opts...).ToFunc()
@@ -634,6 +660,11 @@ func ByImagePrice2k(opts ...sql.OrderTermOption) OrderOption {
 // ByImagePrice4k orders the results by the image_price_4k field.
 func ByImagePrice4k(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldImagePrice4k, opts...).ToFunc()
+}
+
+// ByImagePrice8k orders the results by the image_price_8k field.
+func ByImagePrice8k(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldImagePrice8k, opts...).ToFunc()
 }
 
 // ByBatchImageDiscountMultiplier orders the results by the batch_image_discount_multiplier field.

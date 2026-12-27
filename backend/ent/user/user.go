@@ -39,6 +39,8 @@ const (
 	FieldStatus = "status"
 	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
 	FieldSubsiteID = "subsite_id"
+	// FieldSupplierID holds the string denoting the supplier_id field in the database.
+	FieldSupplierID = "supplier_id"
 	// FieldUsername holds the string denoting the username field in the database.
 	FieldUsername = "username"
 	// FieldNotes holds the string denoting the notes field in the database.
@@ -69,6 +71,12 @@ const (
 	FieldTotalRecharged = "total_recharged"
 	// FieldRpmLimit holds the string denoting the rpm_limit field in the database.
 	FieldRpmLimit = "rpm_limit"
+	// FieldSupportTicketBanned holds the string denoting the support_ticket_banned field in the database.
+	FieldSupportTicketBanned = "support_ticket_banned"
+	// FieldSupportTicketTempBannedUntil holds the string denoting the support_ticket_temp_banned_until field in the database.
+	FieldSupportTicketTempBannedUntil = "support_ticket_temp_banned_until"
+	// FieldSupportTicketPenaltyStage holds the string denoting the support_ticket_penalty_stage field in the database.
+	FieldSupportTicketPenaltyStage = "support_ticket_penalty_stage"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
 	// EdgeRedeemCodes holds the string denoting the redeem_codes edge name in mutations.
@@ -212,6 +220,7 @@ var Columns = []string{
 	FieldConcurrency,
 	FieldStatus,
 	FieldSubsiteID,
+	FieldSupplierID,
 	FieldUsername,
 	FieldNotes,
 	FieldTotpSecretEncrypted,
@@ -227,6 +236,9 @@ var Columns = []string{
 	FieldBalanceNotifyExtraEmails,
 	FieldTotalRecharged,
 	FieldRpmLimit,
+	FieldSupportTicketBanned,
+	FieldSupportTicketTempBannedUntil,
+	FieldSupportTicketPenaltyStage,
 }
 
 var (
@@ -303,6 +315,10 @@ var (
 	DefaultTotalRecharged float64
 	// DefaultRpmLimit holds the default value on creation for the "rpm_limit" field.
 	DefaultRpmLimit int
+	// DefaultSupportTicketBanned holds the default value on creation for the "support_ticket_banned" field.
+	DefaultSupportTicketBanned bool
+	// DefaultSupportTicketPenaltyStage holds the default value on creation for the "support_ticket_penalty_stage" field.
+	DefaultSupportTicketPenaltyStage int
 )
 
 // OrderOption defines the ordering options for the User queries.
@@ -366,6 +382,11 @@ func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 // BySubsiteID orders the results by the subsite_id field.
 func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
+}
+
+// BySupplierID orders the results by the supplier_id field.
+func BySupplierID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSupplierID, opts...).ToFunc()
 }
 
 // ByUsername orders the results by the username field.
@@ -441,6 +462,21 @@ func ByTotalRecharged(opts ...sql.OrderTermOption) OrderOption {
 // ByRpmLimit orders the results by the rpm_limit field.
 func ByRpmLimit(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRpmLimit, opts...).ToFunc()
+}
+
+// BySupportTicketBanned orders the results by the support_ticket_banned field.
+func BySupportTicketBanned(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSupportTicketBanned, opts...).ToFunc()
+}
+
+// BySupportTicketTempBannedUntil orders the results by the support_ticket_temp_banned_until field.
+func BySupportTicketTempBannedUntil(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSupportTicketTempBannedUntil, opts...).ToFunc()
+}
+
+// BySupportTicketPenaltyStage orders the results by the support_ticket_penalty_stage field.
+func BySupportTicketPenaltyStage(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSupportTicketPenaltyStage, opts...).ToFunc()
 }
 
 // ByAPIKeysCount orders the results by api_keys count.

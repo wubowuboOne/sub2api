@@ -76,6 +76,18 @@ func newGroupRepositoryWithSQL(client *dbent.Client, sqlq sqlExecutor) *groupRep
 	return &groupRepository{client: client, sql: sqlq}
 }
 
+func (r *groupRepository) syncSubsiteGroupAuthorization(ctx context.Context, groupID int64, isExclusive bool) {
+	query := `INSERT INTO subsite_groups (subsite_id, group_id, enabled)
+		SELECT s.id, $1, TRUE FROM subsites s WHERE s.status <> 'closed'
+		ON CONFLICT (subsite_id, group_id) DO NOTHING`
+	if isExclusive {
+		query = `DELETE FROM subsite_groups WHERE group_id=$1`
+	}
+	if _, err := r.sql.ExecContext(ctx, query, groupID); err != nil {
+		logger.LegacyPrintf("repository.group", "sync subsite authorization failed: group=%d exclusive=%t err=%v", groupID, isExclusive, err)
+	}
+}
+
 func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) error {
 	if err := createGroupRecord(ctx, clientFromContext(ctx, r.client), groupIn); err != nil {
 		return err
@@ -83,6 +95,7 @@ func (r *groupRepository) Create(ctx context.Context, groupIn *service.Group) er
 	if err := enqueueSchedulerOutbox(ctx, txAwareSQLExecutor(ctx, r.sql, r.client), service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group create failed: group=%d err=%v", groupIn.ID, err)
 	}
+	r.syncSubsiteGroupAuthorization(ctx, groupIn.ID, groupIn.IsExclusive)
 	return nil
 }
 
@@ -99,6 +112,8 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetSubsiteDistributable(groupIn.SubsiteDistributable).
+		SetNillableSubsiteMinRateMultiplier(groupIn.SubsiteMinRateMultiplier).
 		SetSortOrder(groupIn.SortOrder).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
@@ -109,11 +124,13 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetAllowImageGeneration(groupIn.AllowImageGeneration).
 		SetAllowBatchImageGeneration(groupIn.AllowBatchImageGeneration).
 		SetImageCountBilling(groupIn.ImageCountBilling).
+		SetAPIFormats(apiFormatsOrEmpty(groupIn.APIFormats)).
 		SetImageRateIndependent(groupIn.ImageRateIndependent).
 		SetImageRateMultiplier(groupIn.ImageRateMultiplier).
 		SetNillableImagePrice1k(groupIn.ImagePrice1K).
 		SetNillableImagePrice2k(groupIn.ImagePrice2K).
 		SetNillableImagePrice4k(groupIn.ImagePrice4K).
+		SetNillableImagePrice8k(groupIn.ImagePrice8K).
 		SetBatchImageDiscountMultiplier(groupIn.BatchImageDiscountMultiplier).
 		SetBatchImageHoldMultiplier(groupIn.BatchImageHoldMultiplier).
 		SetVideoRateIndependent(groupIn.VideoRateIndependent).
@@ -263,6 +280,7 @@ func (r *groupRepository) CreateFromSource(ctx context.Context, groupIn *service
 			return err
 		}
 	}
+	r.syncSubsiteGroupAuthorization(ctx, groupIn.ID, groupIn.IsExclusive)
 	return nil
 }
 
@@ -344,6 +362,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetDescription(groupIn.Description).
 		SetPlatform(groupIn.Platform).
 		SetRateMultiplier(groupIn.RateMultiplier).
+		SetSubsiteDistributable(groupIn.SubsiteDistributable).
 		SetIsExclusive(groupIn.IsExclusive).
 		SetStatus(groupIn.Status).
 		SetSubscriptionType(groupIn.SubscriptionType).
@@ -353,11 +372,13 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetAllowImageGeneration(groupIn.AllowImageGeneration).
 		SetAllowBatchImageGeneration(groupIn.AllowBatchImageGeneration).
 		SetImageCountBilling(groupIn.ImageCountBilling).
+		SetAPIFormats(apiFormatsOrEmpty(groupIn.APIFormats)).
 		SetImageRateIndependent(groupIn.ImageRateIndependent).
 		SetImageRateMultiplier(groupIn.ImageRateMultiplier).
 		SetNillableImagePrice1k(groupIn.ImagePrice1K).
 		SetNillableImagePrice2k(groupIn.ImagePrice2K).
 		SetNillableImagePrice4k(groupIn.ImagePrice4K).
+		SetNillableImagePrice8k(groupIn.ImagePrice8K).
 		SetBatchImageDiscountMultiplier(groupIn.BatchImageDiscountMultiplier).
 		SetBatchImageHoldMultiplier(groupIn.BatchImageHoldMultiplier).
 		SetVideoRateIndependent(groupIn.VideoRateIndependent).
@@ -403,6 +424,11 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer)
 
 	// 显式处理可空字段：nil 需要 clear，非 nil 需要 set。
+	if groupIn.SubsiteMinRateMultiplier != nil {
+		builder.SetSubsiteMinRateMultiplier(*groupIn.SubsiteMinRateMultiplier)
+	} else {
+		builder.ClearSubsiteMinRateMultiplier()
+	}
 	if groupIn.DailyLimitUSD != nil {
 		builder = builder.SetDailyLimitUsd(*groupIn.DailyLimitUSD)
 	} else {
@@ -432,6 +458,11 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		builder = builder.SetImagePrice4k(*groupIn.ImagePrice4K)
 	} else {
 		builder = builder.ClearImagePrice4k()
+	}
+	if groupIn.ImagePrice8K != nil {
+		builder = builder.SetImagePrice8k(*groupIn.ImagePrice8K)
+	} else {
+		builder = builder.ClearImagePrice8k()
 	}
 	if groupIn.VideoPrice480P != nil {
 		builder = builder.SetVideoPrice480p(*groupIn.VideoPrice480P)
@@ -513,11 +544,13 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 			return err
 		}
-		return gatewayTx.Commit()
-	}
-	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+		if err := gatewayTx.Commit(); err != nil {
+			return err
+		}
+	} else if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)
 	}
+	r.syncSubsiteGroupAuthorization(ctx, groupIn.ID, groupIn.IsExclusive)
 	return nil
 }
 
@@ -1316,4 +1349,12 @@ func (r *groupRepository) UpdateSortOrders(ctx context.Context, updates []servic
 		}
 	}
 	return nil
+}
+
+// apiFormatsOrEmpty keeps the column a JSON array: a nil slice is stored as null.
+func apiFormatsOrEmpty(formats []string) []string {
+	if formats == nil {
+		return []string{}
+	}
+	return formats
 }

@@ -172,6 +172,12 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 	if c == nil {
 		return ""
 	}
+	if c.Request != nil {
+		if scoped := groupFailoverAffinitySessionHash(c.Request.Context()); scoped != "" {
+			c.Set("openai_auth_connection_session_hash", scoped)
+			return scoped
+		}
+	}
 
 	isGrok := isGrokRequestContext(c)
 	sessionID := explicitOpenAIHeaderSessionID(c)
@@ -495,6 +501,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	// Search is group-scoped even when simple mode lists accounts globally.
 	if requiredCapability == OpenAIEndpointCapabilityAlphaSearch && groupID != nil && !openAIStickyAccountMatchesGroup(account, groupID) {
 		return "group_mismatch"
+	}
+	if !AccountEligibleForRequest(ctx, account) {
+		return "stream_only"
 	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return "group_membership_changed"
@@ -1265,6 +1274,7 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 	if preferLowUpstreamRate {
 		rateOrder = newOpenAILegacyUpstreamRateOrder(eligible, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 	}
+	costOrder := upstreamCostOrder(s.openaiAccountStats, ctx, eligible, groupID, requestedModel, priorityObservationFromContext(ctx, requestedModel).endpoint, time.Now())
 	bpsPreferred := strings.TrimSpace(requestedModel) != ""
 	sort.SliceStable(eligible, func(i, j int) bool {
 		a, b := eligible[i], eligible[j]
@@ -1290,6 +1300,26 @@ func (s *OpenAIGatewayService) selectBestAccount(ctx context.Context, groupID *i
 		}
 		return s.isBetterAccount(a, b)
 	})
+	// Preserve protocol and compact-capability tiers while comparing prices.
+	for _, bps := range []bool{false, true} {
+		for _, tier := range []int{0, 1, 2} {
+			slots := make([]int, 0, len(eligible))
+			subset := make([]*Account, 0, len(eligible))
+			for i, a := range eligible {
+				if a.IsExcelBPSEnabledForModel(requestedModel) == bps && (!requireCompact || compactTiers[a.ID] == tier) {
+					slots = append(slots, i)
+					subset = append(subset, a)
+				}
+			}
+			reorderUpstreamCost(subset, costOrder, func(a *Account) int64 { return a.ID })
+			for i, idx := range slots {
+				eligible[idx] = subset[i]
+			}
+			if !requireCompact {
+				break
+			}
+		}
+	}
 	return eligible[0], compactBlocked, filterStats
 }
 
@@ -1623,6 +1653,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		rateOrder = newOpenAILegacyUpstreamRateOrder(candidates, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 	}
 
+	costOrder := upstreamCostOrder(s.openaiAccountStats, ctx, candidates, groupID, requestedModel, priorityObservationFromContext(ctx, requestedModel).endpoint, time.Now())
 	accountLoads := make([]AccountWithConcurrency, 0, len(candidates))
 	for _, acc := range candidates {
 		accountLoads = append(accountLoads, AccountWithConcurrency{
@@ -1689,6 +1720,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			})
 		}
 
+		reorderUpstreamCost(available, costOrder, func(a accountWithLoad) int64 { return a.account.ID })
 		selectionOrder := available
 		if requireCompact {
 			selectionOrder = make([]accountWithLoad, 0, len(available))
@@ -1841,9 +1873,11 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 		groupID = &primary
 	}
 	if openAICompositePoolActive(ctx) {
-		return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+		accounts, err := s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+		return withoutAvoidedSites(ctx, accounts), err
 	}
-	return s.listSchedulableAccountsSinglePlatform(ctx, groupID, platform)
+	accounts, err := s.listSchedulableAccountsSinglePlatform(ctx, groupID, platform)
+	return withoutAvoidedSites(ctx, accounts), err
 }
 
 // listSchedulableAccountsForCompositePool 逐候选 platform 读取既有单平台桶并把

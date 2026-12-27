@@ -72,6 +72,7 @@ func (s *settingRepoStub) Delete(ctx context.Context, key string) error {
 }
 
 type emailCacheStub struct {
+	EmailCodeLimiter
 	data *VerificationCodeData
 	err  error
 }
@@ -186,6 +187,10 @@ func (s *emailCacheStub) SetVerificationCode(ctx context.Context, email string, 
 
 func (s *emailCacheStub) DeleteVerificationCode(ctx context.Context, email string) error {
 	return nil
+}
+
+func (s *emailCacheStub) PrepareNotifyCode(ctx context.Context, w NotifyCodeWrite) (func(context.Context) error, error) {
+	return nil, s.SetNotifyVerifyCode(ctx, w.Email, &w.Data, w.TTL)
 }
 
 func (s *emailCacheStub) GetNotifyVerifyCode(ctx context.Context, email string) (*VerificationCodeData, error) {
@@ -522,6 +527,7 @@ func TestAuthService_SendVerifyCode_NonWhitelistDomainRejectedWhenQuotaDisabled(
 	repo := &userRepoStub{domainCounts: map[string]int{"custom.example": 0}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:              "true",
+		SettingKeyEmailVerifyEnabled:               "true",
 		SettingKeyRegistrationEmailSuffixWhitelist: `["@example.com"]`,
 	}, nil, nil)
 
@@ -533,6 +539,7 @@ func TestAuthService_SendVerifyCodeAsync_NonWhitelistDomainRejectedWhenQuotaDisa
 	repo := &userRepoStub{domainCounts: map[string]int{"custom.example": 0}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:              "true",
+		SettingKeyEmailVerifyEnabled:               "true",
 		SettingKeyRegistrationEmailSuffixWhitelist: `["@example.com"]`,
 	}, nil, nil)
 
@@ -568,6 +575,7 @@ func TestAuthService_SendVerifyCode_EmailSuffixNotAllowed(t *testing.T) {
 	repo := &userRepoStub{domainCounts: map[string]int{"other.com": 1}}
 	service := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
+		SettingKeyEmailVerifyEnabled:                  "true",
 		SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com","@company.com"]`,
 		SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 	}, nil, nil)
@@ -582,6 +590,7 @@ func TestAuthService_SendVerifyCode_NonWhitelistDomainLimit(t *testing.T) {
 	repo := &userRepoStub{domainCounts: map[string]int{"custom.example": 1}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
+		SettingKeyEmailVerifyEnabled:                  "true",
 		SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 		SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 	}, nil, nil)
@@ -594,6 +603,7 @@ func TestAuthService_SendVerifyCodeAsync_NonWhitelistDomainLimit(t *testing.T) {
 	repo := &userRepoStub{domainCounts: map[string]int{"custom.example": 1}}
 	svc := newAuthService(repo, map[string]string{
 		SettingKeyRegistrationEnabled:                 "true",
+		SettingKeyEmailVerifyEnabled:                  "true",
 		SettingKeyRegistrationEmailSuffixWhitelist:    `["@example.com"]`,
 		SettingKeyRegistrationEmailDomainQuotaEnabled: "true",
 	}, nil, nil)

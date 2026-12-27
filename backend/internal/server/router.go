@@ -8,6 +8,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/server/drain"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/server/routes"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -63,6 +64,7 @@ func SetupRouter(
 		r.Use(middleware2.SubsiteTenant(handlers.Subsite.Service()))
 	}
 	// 应用中间件
+	r.Use(drain.TrackWebSocketSessions())
 	r.Use(middleware2.RequestLogger())
 	// 将客户端 IP + UA 注入 request context，供 token 签发/会话绑定/审计日志统一读取。
 	// 解析模式按请求快照：兼容开关开启时信任原始转发头，关闭时使用 server.trusted_proxies。
@@ -156,9 +158,26 @@ func registerRoutes(
 	panelRateLimiter := middleware2.NewPanelRateLimiter(redisClient, settingService)
 
 	// 注册各模块路由
+	routes.RegisterWebChat(v1, r, apiKeyService, jwtAuth, settingService, panelRateLimiter, h.Gateway)
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
+	if h.PelicanShowcase != nil {
+		h.PelicanShowcase.BindGateway(r, cfg.TrustForwardedIPForAPIKeyACL())
+	}
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	if h.Supplier != nil {
+		supplier := v1.Group("/supplier")
+		supplier.Use(gin.HandlerFunc(jwtAuth), h.Supplier.Scope())
+		supplier.GET("/me", h.Supplier.Me)
+		supplier.GET("/overview", h.Supplier.Overview)
+		supplier.POST("/accounts", h.Supplier.Import)
+		supplier.PUT("/accounts/:id", h.Supplier.Update)
+		supplier.DELETE("/accounts/:id", h.Supplier.Delete)
+		supplier.GET("/billing", h.Supplier.Billing)
+		supplier.GET("/rate-changes", h.Supplier.Rates)
+		supplier.GET("/accounts", h.Supplier.Accounts)
+		supplier.GET("/usage", h.Supplier.Usage)
+	}
 	handler.RegisterSubsiteRoutes(v1, h.Subsite, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterPublicPelicanShowcaseRoutes(v1, h, apiKeyAuth, panelRateLimiter)

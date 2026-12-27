@@ -48,6 +48,8 @@ describe('PelicanTestFields question kinds', () => {
     const wrapper = render(config, 'custom-model')
     await flushPromises()
     expect(wrapper.findAllComponents(SelectStub)[1].props('modelValue')).toBe('high')
+    expect(wrapper.findAllComponents(SelectStub)[1].props('options').map((option: { value: string }) => option.value))
+      .toEqual(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     wrapper.unmount()
   })

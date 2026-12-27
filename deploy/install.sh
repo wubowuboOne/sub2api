@@ -657,6 +657,7 @@ download_and_extract() {
         print_warning "$(msg 'checksum_not_found')"
     fi
 
+    WEB_CHAT_ARCHIVE_VERIFIED="${expected_checksum:-}"
     # Extract
     print_info "$(msg 'extracting')"
     tar -xzf "$TEMP_DIR/$archive_name" -C "$TEMP_DIR"
@@ -664,9 +665,15 @@ download_and_extract() {
     # Create install directory
     mkdir -p "$INSTALL_DIR"
 
-    # Copy binary
-    cp "$TEMP_DIR/sub2api" "$INSTALL_DIR/sub2api"
-    chmod +x "$INSTALL_DIR/sub2api"
+    # Atomic replacement via staging file in the same directory so upgrading a
+    # live running binary never triggers Linux ETXTBSY ("Text file busy").
+    local staged_bin="$INSTALL_DIR/.sub2api.new.$$"
+    cp "$TEMP_DIR/sub2api" "$staged_bin"
+    chmod 0755 "$staged_bin"
+    if id "$SERVICE_USER" &>/dev/null; then
+        chown "$SERVICE_USER:$SERVICE_USER" "$staged_bin"
+    fi
+    mv -f "$staged_bin" "$INSTALL_DIR/sub2api"
 
     # Copy deploy files if they exist in the archive
     if [ -d "$TEMP_DIR/deploy" ]; then
@@ -791,6 +798,7 @@ User=sub2api
 Group=sub2api
 WorkingDirectory=/opt/sub2api
 ExecStart=/opt/sub2api/sub2api
+ExecReload=/bin/kill -USR2 \$MAINPID
 Restart=always
 RestartSec=5
 StandardOutput=journal
@@ -816,6 +824,13 @@ EOF
     # Reload systemd
     systemctl daemon-reload
 
+    if [[ "${WEB_CHAT_ENABLED:-true}" == true && -f "$TEMP_DIR/deploy/install-web-chat.sh" ]]; then
+        if [[ -z "${WEB_CHAT_ARCHIVE_VERIFIED:-}" ]]; then
+            print_warning "未验证发行包，跳过工作台运行时安装"
+        elif ! bash "$TEMP_DIR/deploy/install-web-chat.sh" "$SERVER_PORT"; then
+            print_warning "工作台运行时未能安装，保留主站安装。请检查网络和磁盘后重试"
+        fi
+    fi
     print_success "$(msg 'service_installed')"
 }
 
@@ -914,6 +929,33 @@ print_completion() {
     echo "=============================================="
 }
 
+# Verify that the currently running MainPID is a live Sub2API graceful supervisor
+# (not a legacy pre-supervisor process or a SUB2API_NO_SUPERVISOR=1 process that
+# happens to have plugin subprocesses).
+is_running_graceful_supervisor() {
+    local main_pid="$1"
+    [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && [ -d "/proc/$main_pid" ] || return 1
+    "$INSTALL_DIR/sub2api" -graceful-check >/dev/null 2>&1 || return 1
+
+    # Explicit standalone mode ignores SIGUSR2 and must use systemctl restart.
+    if [ -r "/proc/$main_pid/environ" ] && tr '\0' '\n' < "/proc/$main_pid/environ" 2>/dev/null | grep -qx 'SUB2API_NO_SUPERVISOR=1'; then
+        return 1
+    fi
+
+    local status_file proc_dir ppid
+    for status_file in /proc/[0-9]*/status; do
+        [ -r "$status_file" ] || continue
+        ppid=$(awk '/^PPid:/ {print $2}' "$status_file" 2>/dev/null || true)
+        if [ "$ppid" = "$main_pid" ]; then
+            proc_dir="${status_file%/status}"
+            if [ -r "$proc_dir/environ" ] && tr '\0' '\n' < "$proc_dir/environ" 2>/dev/null | grep -qx 'SUB2API_WORKER=1'; then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+
 # Upgrade function
 upgrade() {
     # Check if Sub2API is installed
@@ -929,27 +971,41 @@ upgrade() {
     CURRENT_VERSION=$("$INSTALL_DIR/sub2api" --version 2>/dev/null | grep -oE 'v?[0-9]+\.[0-9]+\.[0-9]+' || echo "unknown")
     print_info "$(msg 'current_version'): $CURRENT_VERSION"
 
-    # Stop service
+    # Detect whether the currently running instance supports zero-downtime blue-green reload
+    local can_hot_reload=false
+    local running_main_pid=""
     if systemctl is-active --quiet sub2api; then
-        print_info "$(msg 'stopping_service')"
-        systemctl stop sub2api
+        running_main_pid=$(systemctl show -p MainPID --value sub2api 2>/dev/null || echo "")
+        if is_running_graceful_supervisor "$running_main_pid"; then
+            can_hot_reload=true
+        fi
     fi
+
+    # Resolve and download new version BEFORE stopping/reloading so a network failure never causes downtime
+    get_latest_version
 
     # Backup current binary
     cp "$INSTALL_DIR/sub2api" "$INSTALL_DIR/sub2api.backup"
     print_info "$(msg 'backup_created'): $INSTALL_DIR/sub2api.backup"
 
-    # Download and install new version
-    get_latest_version
     download_and_extract
     configure_mihomo_codex
 
     # Set permissions
     chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/sub2api"
 
-    # Start service
+    if [ "$can_hot_reload" = true ]; then
+        local main_pid
+        main_pid=$(systemctl show -p MainPID --value sub2api 2>/dev/null || echo "")
+        if [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && kill -USR2 "$main_pid" 2>/dev/null; then
+            print_success "$(msg 'upgrade_complete') (zero-downtime reload, MainPID=$main_pid)"
+            return 0
+        fi
+    fi
+
+    # Legacy or stopped service fallback: restart via systemd
     print_info "$(msg 'starting_service')"
-    systemctl start sub2api
+    systemctl restart sub2api
 
     print_success "$(msg 'upgrade_complete')"
 }
@@ -982,10 +1038,14 @@ install_version() {
         exit 0
     fi
 
-    # Stop service if running
+    # Detect whether the currently running instance supports zero-downtime blue-green reload
+    local can_hot_reload=false
+    local running_main_pid=""
     if systemctl is-active --quiet sub2api; then
-        print_info "$(msg 'stopping_service')"
-        systemctl stop sub2api
+        running_main_pid=$(systemctl show -p MainPID --value sub2api 2>/dev/null || echo "")
+        if is_running_graceful_supervisor "$running_main_pid"; then
+            can_hot_reload=true
+        fi
     fi
 
     # Backup current binary (for potential recovery)
@@ -1003,20 +1063,29 @@ install_version() {
     # Set LATEST_VERSION to the target version for download_and_extract
     LATEST_VERSION="$target_version"
 
-    # Download and install
+    # Download and install atomically while service stays online
     download_and_extract
     configure_mihomo_codex
 
     # Set permissions
     chown "$SERVICE_USER:$SERVICE_USER" "$INSTALL_DIR/sub2api"
 
-    # Start service
-    print_info "$(msg 'starting_service')"
-    if systemctl start sub2api; then
-        print_success "$(msg 'service_started')"
+    if [ "$can_hot_reload" = true ]; then
+        local main_pid
+        main_pid=$(systemctl show -p MainPID --value sub2api 2>/dev/null || echo "")
+        if [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && kill -USR2 "$main_pid" 2>/dev/null; then
+            print_success "$(msg 'service_started') (zero-downtime reload, MainPID=$main_pid)"
+        else
+            systemctl restart sub2api
+        fi
     else
-        print_error "$(msg 'service_start_failed')"
-        print_info "sudo journalctl -u sub2api -n 50"
+        print_info "$(msg 'starting_service')"
+        if systemctl restart sub2api; then
+            print_success "$(msg 'service_started')"
+        else
+            print_error "$(msg 'service_start_failed')"
+            print_info "sudo journalctl -u sub2api -n 50"
+        fi
     fi
 
     # Print completion message
@@ -1055,6 +1124,11 @@ uninstall() {
     systemctl disable sub2api 2>/dev/null || true
 
     print_info "$(msg 'removing_files')"
+    if [[ -f /etc/systemd/system/sub2api.service.d/web-chat.conf ]]; then
+        systemctl disable --now sub2api-chat.service 2>/dev/null || true
+        rm -f /etc/systemd/system/sub2api-chat.service /etc/systemd/system/sub2api.service.d/web-chat.conf
+        print_info "保留工作台历史和运行时目录 /var/lib/sub2api-chat、/etc/sub2api-web-chat 和 /opt/sub2api-web-chat"
+    fi
     rm -f /etc/systemd/system/sub2api.service
     systemctl daemon-reload
 

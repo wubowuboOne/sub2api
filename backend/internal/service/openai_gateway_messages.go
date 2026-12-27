@@ -73,7 +73,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 	if admissionErr != nil {
 		return nil, admissionErr
 	}
-	account = latest
+	account = openAIAccountForRequest(ctx, latest, account, APIProtocolAnthropic, gjson.GetBytes(body, "model").String())
 	body = normalizeQwenRequestEffort(account, body, defaultMappedModel, "output_config.effort")
 	proxyCtx, releaseProxy, proxyErr := s.beginOpenAIRequestProxy(ctx, c, account)
 	if proxyErr != nil {
@@ -770,7 +770,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponseWithConti
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, prior, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID, previousResponseID)
+	finalResponse, usage, acc, prior, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai messages buffered", requestID, previousResponseID)
 	if err != nil {
 		var readErr *openAICompatBufferedReadError
 		if errors.As(err, &readErr) && readErr != nil {
@@ -795,7 +795,10 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponseWithConti
 	observer.ObserveServiceTier(finalResponse.ServiceTier, true)
 
 	if strings.TrimSpace(finalResponse.Status) == "failed" {
-		payload, _ := json.Marshal(gin.H{"type": "response.failed", "response": finalResponse})
+		payload := terminalRawPayload
+		if len(payload) == 0 {
+			payload, _ = json.Marshal(gin.H{"type": "response.failed", "response": finalResponse})
+		}
 		if hit, code, msg := detectOpenAICyberPolicy(payload); hit {
 			MarkOpsCyberPolicy(c, CyberPolicyMark{
 				Code:           code,
@@ -813,15 +816,20 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponseWithConti
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
 		message := openAICompatFailedResponseMessage(finalResponse)
-		if openAIStreamFailedEventShouldFailover(payload, message) || openAIConfiguredEncryptedContentRetry(account, 0, payload) {
+		shouldFailover := openAIStreamFailedEventShouldFailover(payload, message)
+		if strings.TrimSpace(terminalEventType) == "error" {
+			shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
+		}
+		if shouldFailover || openAIConfiguredEncryptedContentRetry(account, 0, payload) {
 			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
 		}
-		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
+		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, resp.Header.Get("x-request-id"))
 		// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 		// 使按错误码配置的透传规则可命中。
 		if status, errType, errMsg, matched := applyOpenAIStreamFailedErrorPassthroughRule(
 			c, account.Platform, payload, message,
 		); matched {
+			message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
 			if errMsg == "" {
 				errMsg = message
 			}
@@ -829,6 +837,15 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponseWithConti
 			writeAnthropicError(c, status, errType, openAIClientReasoningErrorMessage(errMsg, openAIClientErrorParam(payload)))
 			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
+		if isOpenAIStreamDeterministicClientError(payload, message) {
+			clientMsg := openAIClientReasoningErrorMessage(s.sanitizeOpenAICompatClientErrorMessage(c, account, message), openAIClientErrorParam(payload))
+			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+			setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+			MarkResponseCommitted(c)
+			writeAnthropicError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			return nil, fmt.Errorf("upstream response failed: %s", clientMsg)
+		}
+		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
 		writeAnthropicError(c, http.StatusBadGateway, "api_error", openAIClientReasoningErrorMessage(message, openAIClientErrorParam(payload)))
 		return nil, fmt.Errorf("upstream response failed: %s", message)
 	}
@@ -992,6 +1009,21 @@ func (a openAICompatPriorModelAudit) apply(observer *upstreamResponseModelObserv
 	}
 }
 
+func (s *OpenAIGatewayService) sanitizeOpenAICompatClientErrorMessage(c *gin.Context, account *Account, message string) string {
+	if account != nil && message != "" {
+		ctx := context.Background()
+		if c != nil && c.Request != nil {
+			ctx = c.Request.Context()
+		}
+		message = string(s.redactAgentIdentitySensitiveBody(ctx, account, []byte(message)))
+	}
+	clientMsg := sanitizeOpenAIPassthroughClientErrorText(account, message)
+	if clientMsg == "" {
+		return openAIUpstreamClientErrorFallbackMessage
+	}
+	return clientMsg
+}
+
 func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	resp *http.Response,
 	c *gin.Context,
@@ -999,13 +1031,13 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	logPrefix string,
 	requestID string,
 	previousResponseID ...string,
-) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, error) {
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, openAICompatPriorModelAudit, string, []byte, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	acc.XAIServerSideSearch = account != nil && account.IsGrok()
 	outputSlots := &openAICompatOutputSlots{xaiServerSideSearch: acc.XAIServerSideSearch}
 	var usage OpenAIUsage
 	if resp == nil || resp.Body == nil {
-		return nil, usage, acc, openAICompatPriorModelAudit{}, errors.New("upstream response body is nil")
+		return nil, usage, acc, openAICompatPriorModelAudit{}, "", nil, errors.New("upstream response body is nil")
 	}
 	prior := newOpenAICompatPriorModelAudit(account)
 	recordPrior := func(event *apicompat.ResponsesStreamEvent) {
@@ -1090,7 +1122,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					var event apicompat.ResponsesStreamEvent
 					if err := json.Unmarshal([]byte(payload), &event); err == nil {
 						if retryErr := newOpenAIMessagesContinuationRetryError(c, []byte(payload), previousResponseID...); retryErr != nil {
-							return nil, usage, acc, prior, retryErr
+							return nil, usage, acc, prior, "", nil, retryErr
 						}
 						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 						acc.ProcessEvent(&event)
@@ -1106,11 +1138,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 								usage = copyOpenAIUsageFromResponsesUsage(response.Usage, usage)
 							}
 							outputSlots.fillTerminalOutput(event.Type, response)
-							return response, usage, acc, prior, nil
+							return response, usage, acc, prior, event.Type, []byte(payload), nil
 						}
 					}
 				}
-				return nil, usage, acc, prior, nil
+				return nil, usage, acc, prior, "", nil, nil
 			}
 			resetTimeout()
 			if ev.err != nil {
@@ -1120,11 +1152,11 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						zap.String("request_id", requestID),
 					)
 				}
-				return nil, usage, acc, prior, &openAICompatBufferedReadError{cause: ev.err}
+				return nil, usage, acc, prior, "", nil, &openAICompatBufferedReadError{cause: ev.err}
 			}
 
 			if isOpenAICompatDoneSentinelLine(ev.line) {
-				return nil, usage, acc, prior, nil
+				return nil, usage, acc, prior, "", nil, nil
 			}
 			frame, ok := parser.AddLine(ev.line)
 			if !ok {
@@ -1146,7 +1178,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				continue
 			}
 			if retryErr := newOpenAIMessagesContinuationRetryError(c, []byte(payload), previousResponseID...); retryErr != nil {
-				return nil, usage, acc, prior, retryErr
+				return nil, usage, acc, prior, "", nil, retryErr
 			}
 			s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
 
@@ -1164,7 +1196,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 					usage = copyOpenAIUsageFromResponsesUsage(response.Usage, usage)
 				}
 				outputSlots.fillTerminalOutput(event.Type, response)
-				return response, usage, acc, prior, nil
+				return response, usage, acc, prior, event.Type, []byte(payload), nil
 			}
 
 		case <-timeoutCh:
@@ -1173,7 +1205,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 				zap.String("request_id", requestID),
 				zap.Duration("interval", streamInterval),
 			)
-			return nil, usage, acc, prior, fmt.Errorf("stream data interval timeout")
+			return nil, usage, acc, prior, "", nil, fmt.Errorf("stream data interval timeout")
 		}
 	}
 }
@@ -1353,6 +1385,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage, usage)
 				}
 			}
+			if eventType == "response.incomplete" {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), resp.Header.Get("x-request-id"))
+			}
 			// cyber_policy 致命不可重试：标记供 handler 事后记录；以 Anthropic SSE error 事件
 			// 回写让客户端感知并停止重试（F4），丢弃后续转换输出。
 			if eventType == "response.failed" || isBareErrorEvent {
@@ -1385,6 +1420,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					}
 					return true
 				}
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payloadBytes, resp.Header.Get("x-request-id"))
 				message := extractOpenAISSEErrorMessage(payloadBytes)
 				if clientOutputStarted {
 					if retry := s.openAIStreamRetryAfterOutputError(c, account, false, requestID, payloadBytes, message, upstreamModel, resp.Header, clientDisconnected); retry != nil {
@@ -1419,18 +1455,26 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					logOpenAIConfiguredRetrySuppressed(c.Request.Context(), c, account, false, requestID, firstClientOutputEvent, firstClientOutputItemType, openAIStreamFailureStatus(payloadBytes, message))
 				}
 				s.handleOpenAIStreamTerminalAccountSideEffects(c, account, payloadBytes, message, resp.Header, upstreamModel)
-				message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
-				errStatus, errType, errMsg := http.StatusBadGateway, "api_error", message
+				errStatus, errType := http.StatusBadGateway, "api_error"
+				var errMsg string
 				// 统一走语义状态推断 + body 归一化（与 /v1/responses 路径一致），
 				// 使按错误码配置的透传规则可命中。
 				if status, et, em, matched := applyOpenAIStreamFailedErrorPassthroughRule(
 					c, account.Platform, payloadBytes, message,
 				); matched {
-					if em == "" {
-						em = errMsg
+					errMsg = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
+					if em != "" {
+						errMsg = em
 					}
-					errStatus, errType, errMsg = status, et, em
+					errStatus, errType = status, et
 					MarkResponseCommitted(c)
+				} else if isOpenAIStreamDeterministicClientError(payloadBytes, message) {
+					errMsg = s.sanitizeOpenAICompatClientErrorMessage(c, account, message)
+					errStatus, errType = http.StatusBadRequest, openAIUpstreamClientErrorFallbackType
+					MarkOpsRequestScopedError(c, errType)
+					setOpsUpstreamError(c, http.StatusBadRequest, errMsg, "")
+				} else {
+					errMsg = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payloadBytes, message)
 				}
 				if !clientDisconnected {
 					clientMsg := openAIClientReasoningErrorMessage(errMsg, openAIClientErrorParam(payloadBytes))
@@ -1814,13 +1858,61 @@ func copyOpenAIUsageFromResponsesUsage(usage *apicompat.ResponsesUsage, observed
 			result.CacheCreation12hInputTokens = previous.CacheCreation12hInputTokens
 		}
 	}
+
+	if usage.InputTokensDetails != nil {
+		result.AudioInputTokens = usage.InputTokensDetails.AudioTokens
+		result.ImageInputTokens = usage.InputTokensDetails.ImageTokens
+	}
+	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokensDetails != nil {
+		result.AudioCacheReadTokens = usage.InputTokensDetails.CachedTokensDetails.AudioTokens
+		result.ImageCacheReadTokens = usage.InputTokensDetails.CachedTokensDetails.ImageTokens
+		result.audioCacheReadTokensPresent = result.AudioCacheReadTokens > 0
+	}
+
+	if usage.OutputTokensDetails != nil {
+		result.AudioOutputTokens = usage.OutputTokensDetails.AudioTokens
+		result.ImageOutputTokens = usage.OutputTokensDetails.ImageTokens
+	}
+	if len(observed) > 0 {
+		if observed[0].ImageInputTokens > 0 {
+			result.ImageInputTokens = observed[0].ImageInputTokens
+		}
+		if observed[0].ImageCacheReadTokens > 0 {
+			result.ImageCacheReadTokens = observed[0].ImageCacheReadTokens
+		}
+		if observed[0].ImageOutputTokens > 0 {
+			result.ImageOutputTokens = observed[0].ImageOutputTokens
+		}
+	}
+	if len(observed) > 0 {
+		if observed[0].audioInputTokensPresent {
+			result.AudioInputTokens = observed[0].AudioInputTokens
+		}
+		if observed[0].audioCacheReadTokensPresent {
+			result.AudioCacheReadTokens = observed[0].AudioCacheReadTokens
+		}
+		if observed[0].audioOutputTokensPresent {
+			result.AudioOutputTokens = observed[0].AudioOutputTokens
+		}
+		result.audioInputTokensPresent = result.audioInputTokensPresent || observed[0].audioInputTokensPresent
+		result.audioCacheReadTokensPresent = result.audioCacheReadTokensPresent || observed[0].audioCacheReadTokensPresent
+		result.audioOutputTokensPresent = result.audioOutputTokensPresent || observed[0].audioOutputTokensPresent
+	}
+	if result.AudioInputTokens > 0 || result.AudioOutputTokens > 0 || result.AudioCacheReadTokens > 0 {
+		result.cacheReadMediaObserved = true
+	}
+
 	if usage.InputTokensDetails != nil {
 		result.CacheReadInputTokens = usage.InputTokensDetails.CachedTokens
+		result.ImageInputTokens = max(result.ImageInputTokens, 0)
+		result.ImageOutputTokens = max(result.ImageOutputTokens, 0)
+		result.ImageCacheReadTokens = min(max(result.ImageCacheReadTokens, 0), result.ImageInputTokens, max(result.CacheReadInputTokens, 0))
 		// Typed compatibility usage does not retain the image breakdown. Keep
 		// those requests outside text protection even after that conversion.
 		result.CacheReadKnown = len(observed) > 0 && !result.cacheReadMediaObserved && observed[0].CacheReadKnown &&
 			observed[0].CacheReadInputTokens == result.CacheReadInputTokens &&
-			observed[0].ImageInputTokens == 0 && observed[0].ImageOutputTokens == 0 && observed[0].ImageCacheReadTokens == 0
+			observed[0].ImageInputTokens == 0 && observed[0].ImageOutputTokens == 0 && observed[0].ImageCacheReadTokens == 0 &&
+			result.ImageInputTokens == 0 && result.ImageCacheReadTokens == 0 && result.ImageOutputTokens == 0 && result.AudioInputTokens == 0 && result.AudioCacheReadTokens == 0 && result.AudioOutputTokens == 0
 	}
 	return result
 }

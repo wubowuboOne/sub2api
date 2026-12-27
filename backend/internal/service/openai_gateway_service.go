@@ -236,6 +236,9 @@ type OpenAIUsage struct {
 	cacheReadMediaObserved      bool
 	InputTokens                 int `json:"input_tokens"`
 	ImageInputTokens            int `json:"image_input_tokens,omitempty"`
+	AudioInputTokens            int `json:"audio_input_tokens,omitempty"`
+	AudioCacheReadTokens        int `json:"audio_cache_read_tokens,omitempty"`
+	AudioOutputTokens           int `json:"audio_output_tokens,omitempty"`
 	ImageCacheReadTokens        int `json:"image_cache_read_tokens,omitempty"`
 	OutputTokens                int `json:"output_tokens"`
 	CacheCreation30mInputTokens int `json:"cache_creation_30m_input_tokens,omitempty"`
@@ -254,6 +257,9 @@ type OpenAIUsage struct {
 	BillingServiceTier    string `json:"-"`
 	HasBillingServiceTier bool   `json:"-"`
 
+	audioInputTokensPresent         bool
+	audioCacheReadTokensPresent     bool
+	audioOutputTokensPresent        bool
 	cacheCreationInputTokensPresent bool
 }
 
@@ -263,6 +269,7 @@ type OpenAIForwardResult struct {
 	// Populated only by server-side asynchronous task settlement.
 	AgentPricing         *AgentBillingSnapshot `json:"-"`
 	AgentPricingCaptured bool                  `json:"-"`
+	PricingTask          *PricingTask          `json:"-"`
 	SLAExcluded          bool                  // A metered rejection must not become a successful SLA request.
 	AuthConnectionID     string
 	// RegionalMetered prevents the legacy asynchronous path from double charging.
@@ -365,6 +372,8 @@ type OpenAIForwardResult struct {
 	SearchCount int
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
+	// CustomMeter is what a custom interface measured.
+	CustomMeter *CustomAPIMeter `json:"-"`
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
@@ -552,6 +561,7 @@ var ErrNoAvailableCompactAccounts = errors.New("no available accounts support /r
 type OpenAIGatewayService struct {
 	agentMessageRecovery    openAIAgentRecoveryState
 	groupAntiDistillation   *GroupAntiDistillationService
+	accountAntiDistillation *AccountAntiDistillationService
 	smartProtocolHistory    openAISmartProtocolHistory
 	requestTimezoneEgress   openAIRequestTimezoneEgress
 	requestTimezoneProber   ProxyExitInfoProber
@@ -609,6 +619,7 @@ type OpenAIGatewayService struct {
 	resolver               *ModelPricingResolver
 	channelService         *ChannelService
 	balanceNotifyService   *BalanceNotifyService
+	effortFallbackCache    effortFallbackCache
 	settingService         *SettingService
 	userPlatformQuotaRepo  UserPlatformQuotaRepository
 	liveAttestation        liveattestation.Provider
@@ -634,10 +645,12 @@ type OpenAIGatewayService struct {
 	openaiVideoStore               *openaivideo.Store
 	openaiVideoOptInCache          openAIVideoGroupOptInCache
 	mediaCapabilities              openAIMediaCapabilityCache
+	openaiVideoToolSupportCache    openAIVideoToolSupportCache
 	openaiProxyStreamCircuit       *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
 	openaiWSFallbackUntil               sync.Map // key: int64(accountID), value: time.Time
+	openaiWSIngressHandshakeCooldown    sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil      sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockLocks      sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiAccountRuntimeBlockGeneration sync.Map // key: int64(accountID), value: uint64
@@ -649,6 +662,7 @@ type OpenAIGatewayService struct {
 	openAITurnAdmissionCache            openAITurnAdmissionLocalCache
 	openaiWSRetryMetrics                openAIWSRetryMetrics
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
+	azureResponseHeaderFilter           *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
 	codexSnapshotMu                     sync.Mutex
 	codexSnapshotClosed                 bool
@@ -764,6 +778,9 @@ func NewOpenAIGatewayService(
 		liveAttestation:       liveattestation.NewProvider(),
 		liveAttestationCipher: newLiveAttestationCipher(cfg),
 		responseHeaderFilter:  compileResponseHeaderFilter(cfg),
+
+		azureResponseHeaderFilter: compileOpenAIAzureResponseHeaderFilter(cfg),
+
 		codexSnapshotThrottle: newAccountWriteThrottle(openAICodexSnapshotPersistMinInterval),
 		openaiModelTransient:  newOpenAIAccountModelTransientState(openAIModelTransientDefaultMax),
 

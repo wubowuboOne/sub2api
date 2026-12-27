@@ -225,6 +225,33 @@ func (_u *UserUpdate) ClearSubsiteID() *UserUpdate {
 	return _u
 }
 
+// SetSupplierID sets the "supplier_id" field.
+func (_u *UserUpdate) SetSupplierID(v int64) *UserUpdate {
+	_u.mutation.ResetSupplierID()
+	_u.mutation.SetSupplierID(v)
+	return _u
+}
+
+// SetNillableSupplierID sets the "supplier_id" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSupplierID(v *int64) *UserUpdate {
+	if v != nil {
+		_u.SetSupplierID(*v)
+	}
+	return _u
+}
+
+// AddSupplierID adds value to the "supplier_id" field.
+func (_u *UserUpdate) AddSupplierID(v int64) *UserUpdate {
+	_u.mutation.AddSupplierID(v)
+	return _u
+}
+
+// ClearSupplierID clears the value of the "supplier_id" field.
+func (_u *UserUpdate) ClearSupplierID() *UserUpdate {
+	_u.mutation.ClearSupplierID()
+	return _u
+}
+
 // SetUsername sets the "username" field.
 func (_u *UserUpdate) SetUsername(v string) *UserUpdate {
 	_u.mutation.SetUsername(v)
@@ -483,6 +510,61 @@ func (_u *UserUpdate) SetNillableRpmLimit(v *int) *UserUpdate {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *UserUpdate) AddRpmLimit(v int) *UserUpdate {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetSupportTicketBanned sets the "support_ticket_banned" field.
+func (_u *UserUpdate) SetSupportTicketBanned(v bool) *UserUpdate {
+	_u.mutation.SetSupportTicketBanned(v)
+	return _u
+}
+
+// SetNillableSupportTicketBanned sets the "support_ticket_banned" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSupportTicketBanned(v *bool) *UserUpdate {
+	if v != nil {
+		_u.SetSupportTicketBanned(*v)
+	}
+	return _u
+}
+
+// SetSupportTicketTempBannedUntil sets the "support_ticket_temp_banned_until" field.
+func (_u *UserUpdate) SetSupportTicketTempBannedUntil(v time.Time) *UserUpdate {
+	_u.mutation.SetSupportTicketTempBannedUntil(v)
+	return _u
+}
+
+// SetNillableSupportTicketTempBannedUntil sets the "support_ticket_temp_banned_until" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSupportTicketTempBannedUntil(v *time.Time) *UserUpdate {
+	if v != nil {
+		_u.SetSupportTicketTempBannedUntil(*v)
+	}
+	return _u
+}
+
+// ClearSupportTicketTempBannedUntil clears the value of the "support_ticket_temp_banned_until" field.
+func (_u *UserUpdate) ClearSupportTicketTempBannedUntil() *UserUpdate {
+	_u.mutation.ClearSupportTicketTempBannedUntil()
+	return _u
+}
+
+// SetSupportTicketPenaltyStage sets the "support_ticket_penalty_stage" field.
+func (_u *UserUpdate) SetSupportTicketPenaltyStage(v int) *UserUpdate {
+	_u.mutation.ResetSupportTicketPenaltyStage()
+	_u.mutation.SetSupportTicketPenaltyStage(v)
+	return _u
+}
+
+// SetNillableSupportTicketPenaltyStage sets the "support_ticket_penalty_stage" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableSupportTicketPenaltyStage(v *int) *UserUpdate {
+	if v != nil {
+		_u.SetSupportTicketPenaltyStage(*v)
+	}
+	return _u
+}
+
+// AddSupportTicketPenaltyStage adds value to the "support_ticket_penalty_stage" field.
+func (_u *UserUpdate) AddSupportTicketPenaltyStage(v int) *UserUpdate {
+	_u.mutation.AddSupportTicketPenaltyStage(v)
 	return _u
 }
 
@@ -1104,6 +1186,15 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.SubsiteIDCleared() {
 		_spec.ClearField(user.FieldSubsiteID, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.SupplierID(); ok {
+		_spec.SetField(user.FieldSupplierID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSupplierID(); ok {
+		_spec.AddField(user.FieldSupplierID, field.TypeInt64, value)
+	}
+	if _u.mutation.SupplierIDCleared() {
+		_spec.ClearField(user.FieldSupplierID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.Username(); ok {
 		_spec.SetField(user.FieldUsername, field.TypeString, value)
 	}
@@ -1172,6 +1263,21 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(user.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.SupportTicketBanned(); ok {
+		_spec.SetField(user.FieldSupportTicketBanned, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SupportTicketTempBannedUntil(); ok {
+		_spec.SetField(user.FieldSupportTicketTempBannedUntil, field.TypeTime, value)
+	}
+	if _u.mutation.SupportTicketTempBannedUntilCleared() {
+		_spec.ClearField(user.FieldSupportTicketTempBannedUntil, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SupportTicketPenaltyStage(); ok {
+		_spec.SetField(user.FieldSupportTicketPenaltyStage, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedSupportTicketPenaltyStage(); ok {
+		_spec.AddField(user.FieldSupportTicketPenaltyStage, field.TypeInt, value)
 	}
 	if _u.mutation.APIKeysCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1974,6 +2080,33 @@ func (_u *UserUpdateOne) ClearSubsiteID() *UserUpdateOne {
 	return _u
 }
 
+// SetSupplierID sets the "supplier_id" field.
+func (_u *UserUpdateOne) SetSupplierID(v int64) *UserUpdateOne {
+	_u.mutation.ResetSupplierID()
+	_u.mutation.SetSupplierID(v)
+	return _u
+}
+
+// SetNillableSupplierID sets the "supplier_id" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSupplierID(v *int64) *UserUpdateOne {
+	if v != nil {
+		_u.SetSupplierID(*v)
+	}
+	return _u
+}
+
+// AddSupplierID adds value to the "supplier_id" field.
+func (_u *UserUpdateOne) AddSupplierID(v int64) *UserUpdateOne {
+	_u.mutation.AddSupplierID(v)
+	return _u
+}
+
+// ClearSupplierID clears the value of the "supplier_id" field.
+func (_u *UserUpdateOne) ClearSupplierID() *UserUpdateOne {
+	_u.mutation.ClearSupplierID()
+	return _u
+}
+
 // SetUsername sets the "username" field.
 func (_u *UserUpdateOne) SetUsername(v string) *UserUpdateOne {
 	_u.mutation.SetUsername(v)
@@ -2232,6 +2365,61 @@ func (_u *UserUpdateOne) SetNillableRpmLimit(v *int) *UserUpdateOne {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *UserUpdateOne) AddRpmLimit(v int) *UserUpdateOne {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetSupportTicketBanned sets the "support_ticket_banned" field.
+func (_u *UserUpdateOne) SetSupportTicketBanned(v bool) *UserUpdateOne {
+	_u.mutation.SetSupportTicketBanned(v)
+	return _u
+}
+
+// SetNillableSupportTicketBanned sets the "support_ticket_banned" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSupportTicketBanned(v *bool) *UserUpdateOne {
+	if v != nil {
+		_u.SetSupportTicketBanned(*v)
+	}
+	return _u
+}
+
+// SetSupportTicketTempBannedUntil sets the "support_ticket_temp_banned_until" field.
+func (_u *UserUpdateOne) SetSupportTicketTempBannedUntil(v time.Time) *UserUpdateOne {
+	_u.mutation.SetSupportTicketTempBannedUntil(v)
+	return _u
+}
+
+// SetNillableSupportTicketTempBannedUntil sets the "support_ticket_temp_banned_until" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSupportTicketTempBannedUntil(v *time.Time) *UserUpdateOne {
+	if v != nil {
+		_u.SetSupportTicketTempBannedUntil(*v)
+	}
+	return _u
+}
+
+// ClearSupportTicketTempBannedUntil clears the value of the "support_ticket_temp_banned_until" field.
+func (_u *UserUpdateOne) ClearSupportTicketTempBannedUntil() *UserUpdateOne {
+	_u.mutation.ClearSupportTicketTempBannedUntil()
+	return _u
+}
+
+// SetSupportTicketPenaltyStage sets the "support_ticket_penalty_stage" field.
+func (_u *UserUpdateOne) SetSupportTicketPenaltyStage(v int) *UserUpdateOne {
+	_u.mutation.ResetSupportTicketPenaltyStage()
+	_u.mutation.SetSupportTicketPenaltyStage(v)
+	return _u
+}
+
+// SetNillableSupportTicketPenaltyStage sets the "support_ticket_penalty_stage" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableSupportTicketPenaltyStage(v *int) *UserUpdateOne {
+	if v != nil {
+		_u.SetSupportTicketPenaltyStage(*v)
+	}
+	return _u
+}
+
+// AddSupportTicketPenaltyStage adds value to the "support_ticket_penalty_stage" field.
+func (_u *UserUpdateOne) AddSupportTicketPenaltyStage(v int) *UserUpdateOne {
+	_u.mutation.AddSupportTicketPenaltyStage(v)
 	return _u
 }
 
@@ -2883,6 +3071,15 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	if _u.mutation.SubsiteIDCleared() {
 		_spec.ClearField(user.FieldSubsiteID, field.TypeInt64)
 	}
+	if value, ok := _u.mutation.SupplierID(); ok {
+		_spec.SetField(user.FieldSupplierID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedSupplierID(); ok {
+		_spec.AddField(user.FieldSupplierID, field.TypeInt64, value)
+	}
+	if _u.mutation.SupplierIDCleared() {
+		_spec.ClearField(user.FieldSupplierID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.Username(); ok {
 		_spec.SetField(user.FieldUsername, field.TypeString, value)
 	}
@@ -2951,6 +3148,21 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(user.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.SupportTicketBanned(); ok {
+		_spec.SetField(user.FieldSupportTicketBanned, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SupportTicketTempBannedUntil(); ok {
+		_spec.SetField(user.FieldSupportTicketTempBannedUntil, field.TypeTime, value)
+	}
+	if _u.mutation.SupportTicketTempBannedUntilCleared() {
+		_spec.ClearField(user.FieldSupportTicketTempBannedUntil, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SupportTicketPenaltyStage(); ok {
+		_spec.SetField(user.FieldSupportTicketPenaltyStage, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedSupportTicketPenaltyStage(); ok {
+		_spec.AddField(user.FieldSupportTicketPenaltyStage, field.TypeInt, value)
 	}
 	if _u.mutation.APIKeysCleared() {
 		edge := &sqlgraph.EdgeSpec{

@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
-	body, _, err = mergeConfiguredCodexModelsManifest(body, nil, group, nil)
+	body, _, err = mergeConfiguredCodexModelsManifest(body, nil, group, nil, s.channelService.modelListingFilter(ctx, group.ID))
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
 	}
@@ -195,7 +195,7 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 	if !group.CodexModelsManifestConfig.Enabled {
 		configuredModels = openAIConfiguredCodexModelIDsForGroup(visible, group)
 	}
-	body, changed, err := mergeConfiguredCodexModelsManifest(manifest.Body, configuredModels, group, catalog)
+	body, changed, err := mergeConfiguredCodexModelsManifest(manifest.Body, configuredModels, group, catalog, s.channelService.modelListingFilter(ctx, group.ID))
 	if err != nil {
 		return fmt.Errorf("merge group configured Codex models: %w", err)
 	}
@@ -1586,6 +1586,7 @@ func mergeConfiguredCodexModelsManifest(
 	configuredModels []string,
 	group *Group,
 	catalog []Account,
+	channelFilter ChannelModelFilter,
 ) ([]byte, bool, error) {
 	selectedModels, filterBySelection := group.ModelAllowlist.Models, group.ModelAllowlistEnabled()
 	keepHiddenAutoModes := group.CodexModelsManifestConfig.KeepHiddenAutoModes
@@ -1607,6 +1608,9 @@ func mergeConfiguredCodexModelsManifest(
 	}
 	// 白名单条目匹配统一走 GroupModelAllowlist.Allows（通配条目按前缀展开）。
 	allowlist := GroupModelAllowlist{Enabled: filterBySelection, Models: selectedModels}
+	allowed := func(id string) bool {
+		return (!filterBySelection || allowlist.Allows(id)) && (channelFilter == nil || channelFilter(id))
+	}
 	seen := make(map[string]struct{}, len(upstreamModels)+len(configuredModels))
 	merged := make([]json.RawMessage, 0, len(upstreamModels)+len(configuredModels))
 	changed := false
@@ -1616,7 +1620,7 @@ func mergeConfiguredCodexModelsManifest(
 			InputModalities json.RawMessage `json:"input_modalities"`
 		}
 		if err := json.Unmarshal(rawModel, &descriptor); err != nil || strings.TrimSpace(descriptor.Slug) == "" {
-			if filterBySelection {
+			if filterBySelection || channelFilter != nil {
 				changed = true
 				continue
 			}
@@ -1628,7 +1632,7 @@ func mergeConfiguredCodexModelsManifest(
 			changed = true
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(descriptor.Slug) {
+		if !allowed(descriptor.Slug) {
 			changed = true
 			continue
 		}
@@ -1688,7 +1692,7 @@ func mergeConfiguredCodexModelsManifest(
 		if isCodexDedicatedMediaModel(modelID) {
 			continue
 		}
-		if filterBySelection && !allowlist.Allows(modelID) {
+		if !allowed(modelID) {
 			continue
 		}
 		if strings.HasPrefix(modelID, codexAutoModelPrefix) {

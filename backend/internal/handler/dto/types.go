@@ -10,6 +10,7 @@ import (
 )
 
 type User struct {
+	SupplierID       *int64     `json:"supplier_id,omitempty"`
 	ID               int64      `json:"id"`
 	Email            string     `json:"email"`
 	Username         string     `json:"username"`
@@ -82,6 +83,8 @@ type APIKey struct {
 	ContextTokenLimit int               `json:"context_token_limit"`
 	AllowLongContext  bool              `json:"allow_long_context"`
 
+	PelicanSelfTest bool `json:"pelican_self_test,omitempty"`
+
 	// CurrentConcurrency is the real-time active request count for this API key.
 	CurrentConcurrency int `json:"current_concurrency"`
 
@@ -124,15 +127,17 @@ type Group struct {
 	LongContextPricingEnabled bool     `json:"long_context_pricing_enabled"`
 
 	// 图片生成计费配置（仅 antigravity 平台使用）
-	AllowImageGeneration         bool    `json:"allow_image_generation"`
-	AllowBatchImageGeneration    bool    `json:"allow_batch_image_generation"`
-	ImageCountBilling            bool    `json:"image_count_billing"`
-	ImageRateIndependent         bool    `json:"image_rate_independent"`
-	ImageRateMultiplier          float64 `json:"image_rate_multiplier"`
-	BatchImageDiscountMultiplier float64 `json:"batch_image_discount_multiplier"`
-	BatchImageHoldMultiplier     float64 `json:"batch_image_hold_multiplier"`
-	VideoRateIndependent         bool    `json:"video_rate_independent"`
-	VideoRateMultiplier          float64 `json:"video_rate_multiplier"`
+	AllowImageGeneration      bool `json:"allow_image_generation"`
+	AllowBatchImageGeneration bool `json:"allow_batch_image_generation"`
+	ImageCountBilling         bool `json:"image_count_billing"`
+	// 对客户开放的生图接口格式；空数组表示平台原生格式
+	APIFormats                   []string `json:"api_formats"`
+	ImageRateIndependent         bool     `json:"image_rate_independent"`
+	ImageRateMultiplier          float64  `json:"image_rate_multiplier"`
+	BatchImageDiscountMultiplier float64  `json:"batch_image_discount_multiplier"`
+	BatchImageHoldMultiplier     float64  `json:"batch_image_hold_multiplier"`
+	VideoRateIndependent         bool     `json:"video_rate_independent"`
+	VideoRateMultiplier          float64  `json:"video_rate_multiplier"`
 	// 高峰时段倍率配置
 	PeakRateEnabled    bool     `json:"peak_rate_enabled"`
 	PeakStart          string   `json:"peak_start"`
@@ -141,6 +146,7 @@ type Group struct {
 	ImagePrice1K       *float64 `json:"image_price_1k"`
 	ImagePrice2K       *float64 `json:"image_price_2k"`
 	ImagePrice4K       *float64 `json:"image_price_4k"`
+	ImagePrice8K       *float64 `json:"image_price_8k"`
 	VideoPrice480P     *float64 `json:"video_price_480p"`
 	VideoPrice720P     *float64 `json:"video_price_720p"`
 	VideoPrice1080P    *float64 `json:"video_price_1080p"`
@@ -234,6 +240,7 @@ type AdminGroup struct {
 }
 
 type Account struct {
+	StreamOnly             bool                            `json:"stream_only"`
 	UpstreamChannelBinding *service.UpstreamChannelBinding `json:"upstream_channel_binding,omitempty"`
 	ID                     int64                           `json:"id"`
 	Name                   string                          `json:"name"`
@@ -367,6 +374,7 @@ type Account struct {
 // repeated account_groups and groups object graphs. Fetch /admin/accounts/:id
 // for the complete Account DTO when editing or inspecting an account.
 type AccountListItem struct {
+	StreamOnly             bool                            `json:"stream_only"`
 	UpstreamChannelBinding *service.UpstreamChannelBinding `json:"upstream_channel_binding,omitempty"`
 	ID                     int64                           `json:"id"`
 	Name                   string                          `json:"name"`
@@ -650,6 +658,8 @@ type UsageLog struct {
 	ResponseModel *string `json:"response_model,omitempty"`
 	// ServiceTier records the OpenAI service tier used for billing, e.g. "priority" / "flex".
 	ServiceTier *string `json:"service_tier,omitempty"`
+	// PriceRules names the price rules that set this charge. The model plaza shows the same names.
+	PriceRules string `json:"price_rules,omitempty"`
 	// ReasoningEffort is the client-requested effort (mapping-hidden, like Model).
 	// OpenAI: "low"/"medium"/"high"/"xhigh"; Claude: "low"/"medium"/"high"/"max".
 	// Historical rows without requested_reasoning_effort fall back to the stored effective value.

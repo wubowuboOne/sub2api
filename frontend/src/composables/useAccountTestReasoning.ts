@@ -1,8 +1,8 @@
-import { computed, ref, watch, type Ref } from 'vue'
+import { computed, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getModelReasoning } from '@/api/admin/accounts'
+import { PELICAN_EFFORTS } from '@/utils/intelligenceTest'
 
-const fallback = ['low', 'medium', 'high']
 const labels: Record<string, string> = {
   none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium',
   high: 'High', xhigh: 'XHigh', max: 'Max', ultra: 'Ultra'
@@ -16,7 +16,10 @@ export function useAccountTestReasoning(
   mode: 'manual' | 'scheduled'
 ) {
   const { t } = useI18n()
-  const reasoningLevels = ref<string[]>(fallback)
+  // Model discovery selects a default, not the set of selectable levels.
+  const reasoningLevels = computed(() => mode === 'scheduled' && effort.value && !PELICAN_EFFORTS.includes(effort.value)
+    ? [...PELICAN_EFFORTS, effort.value]
+    : PELICAN_EFFORTS)
   const reasoningOptions = computed(() => reasoningLevels.value.map(value => ({
     value,
     label: labels[value] ? t(`admin.accounts.pelicanTest.reasoning${labels[value]}`) : value
@@ -26,26 +29,15 @@ export function useAccountTestReasoning(
     if (!id || !model) return
     let stale = false
     const scheduled = mode === 'scheduled'
-    const planFallback = () => effort.value && !fallback.includes(effort.value) ? [...fallback, effort.value] : fallback
     const load = async () => {
       try {
         const result = await getModelReasoning(id, model)
-        if (stale) return
-        // Empty means unknown/unsupported, not a request to rewrite a previously saved plan to 'none'.
-        if (scheduled && !result.supported_reasoning_levels.length) {
-          reasoningLevels.value = planFallback()
-          return
-        }
-        const levels = result.supported_reasoning_levels.length ? result.supported_reasoning_levels : ['none']
-        reasoningLevels.value = levels
-        if (scheduled && levels.includes(effort.value)) return
-        const next = levels.includes(result.default_reasoning_level) ? result.default_reasoning_level : levels[0]
-        if (next !== effort.value) effort.value = next
+        if (stale || (scheduled && effort.value)) return
+        if (reasoningLevels.value.includes(result.default_reasoning_level)) effort.value = result.default_reasoning_level
       } catch {
         if (stale) return
         // A temporary discovery failure must not overwrite a saved plan.
-        reasoningLevels.value = scheduled ? planFallback() : fallback
-        if (!scheduled && !fallback.includes(effort.value)) effort.value = 'medium'
+        if (!scheduled && !reasoningLevels.value.includes(effort.value)) effort.value = 'medium'
       }
     }
     // Scheduled forms use free-text model fields. Ignore stale responses even on failure.

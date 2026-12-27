@@ -164,6 +164,7 @@ type AccountTestService struct {
 	bpsProbeMu                sync.Mutex
 	bpsProbeAccounts          map[int64]struct{}
 	stateProbeAccounts        sync.Map
+	videoReadProbes           sync.Map
 	modelTraceAccounts        sync.Map
 	cialloAccounts            sync.Map
 	agentIdentityTaskMu       sync.Mutex
@@ -379,9 +380,9 @@ func createClaudeAccountTestPayload(account *Account, modelID string) (map[strin
 	return createTestPayload(modelID)
 }
 
-func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken string) {
+func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string) error {
 	if req == nil || account == nil {
-		return
+		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -412,7 +413,25 @@ func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToke
 	if account.IsAnthropicMimicClaudeCodeEnabled() {
 		applyAnthropicClaudeCodeMimicHeaders(req.Header, claude.DefaultUserAgent())
 	}
+
+	// Test the betas actually requested by the probe. As in Forward, policy
+	// matches the original model and account-level overrides are applied last.
+	header := req.Header.Get("anthropic-beta")
+	if header != "" && account.Platform == PlatformAnthropic && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		policy := evaluateAnthropicBetaPolicy(req.Context(), s.settingService, header, account, requestModel)
+		if policy.blockErr != nil {
+			return policy.blockErr
+		}
+		if filtered := stripBetaTokensWithSet(header, mergeDropSets(policy.filterSet)); filtered != "" {
+			req.Header.Set("anthropic-beta", filtered)
+		} else {
+			req.Header.Del("anthropic-beta")
+		}
+	}
+
+	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	return nil
 }
 
 // TestAccountConnection tests an account's connection by sending a test request.
@@ -458,7 +477,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if boundURL, required, err := requiredOAuthMaintenanceProxy(ctx, account, s.accountRepo); err != nil {
 		return s.sendErrorAndEnd(c, err.Error())
 	} else if required {
-		if !IsInitialStaticProxy(account.Proxy, time.Now()) || account.Proxy.URL() != boundURL {
+		if (!account.Proxy.IsNativeIPv6() && !IsInitialStaticProxy(account.Proxy, time.Now())) || account.Proxy.URL() != boundURL {
 			return s.sendErrorAndEnd(c, ErrOAuthInitialProxyUnavailable.Error())
 		}
 	}
@@ -530,6 +549,11 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return nil
 	}
 
+	if normalizeAccountTestMode(mode) == AccountTestModeDefault {
+		if view, model, inbound := accountForTest(ctx, account, modelID); view != nil {
+			return s.testRoutedAccountConnection(c, view, model, inbound, prompt)
+		}
+	}
 	if account.UsesGeminiUpstreamBridge() {
 		if err := ValidateGeminiUpstreamProtocol(account.Platform, account.Type, account.Credentials); err != nil {
 			return s.sendErrorAndEnd(c, err.Error())
@@ -773,6 +797,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		testModelID = claude.DefaultTestModel
 	}
 
+	requestModel := testModelID
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
 		testModelID = account.GetMappedModel(testModelID)
@@ -846,7 +871,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 
-	applyClaudeAccountTestHeaders(req, account, authToken)
+	if err := s.applyClaudeAccountTestHeaders(req, account, authToken, requestModel); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	// Get proxy URL
 	proxyURL := ""
@@ -1060,6 +1087,9 @@ func (s *AccountTestService) testBedrockAccountConnection(c *gin.Context, ctx co
 func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account *Account, modelID string, prompt string, mode string) error {
 	recordQualityBatchRoute(c, account, modelID, "openai:account")
 	ctx := c.Request.Context()
+	if s.openaiGatewayService != nil {
+		ctx = s.openaiGatewayService.withRequestTimezoneEgress(ctx, account)
+	}
 	mode = normalizeAccountTestMode(mode)
 	if mode == AccountTestModeWebSearch {
 		return s.testOpenAIWebSearchConnection(c, account, modelID, prompt)
@@ -1116,7 +1146,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	} else {
 		testModelID = account.GetMappedModel(testModelID)
 	}
+	account = openAIAccountForModelProtocol(account, testModelID)
 	if mode == AccountTestModeCompact {
+		if openAIModelProtocolOverride(account) == "chat_completions" {
+			return s.sendErrorAndEnd(c, "This model does not support the Responses compact endpoint")
+		}
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
 
@@ -1225,7 +1259,17 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		payload["tools"] = []any{}
 	}
 	applyModelTracePayload(ctx, payload)
+	if lowCostProbe(ctx) {
+		payload["max_output_tokens"] = 128
+		delete(payload, "reasoning")
+		if !isOAuth {
+			delete(payload, "instructions")
+		}
+	}
 	payloadBytes, _ := json.Marshal(payload)
+	if s.openaiGatewayService != nil {
+		payloadBytes = s.openaiGatewayService.normalizeRequestTimezone(ctx, account, payloadBytes, "http")
+	}
 
 	// Send test_start event once. A task-invalid Agent Identity response may
 	// restart this probe after registering a replacement task.
@@ -1279,6 +1323,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	applyOpenAIAPIKeyIdentityHeaders(req.Header, credentialAccount, credentialAccount.GetOpenAIUserAgent())
 	credentialAccount.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	if s.openaiGatewayService != nil {
+		s.openaiGatewayService.requestTimezoneHeaders(ctx, account, c.Request.Header, req.Header)
+	}
 
 	// Get proxy URL
 	proxyURL := ""
@@ -2649,6 +2696,10 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 		payload["reasoning_effort"] = options.reasoningEffort
 	}
 	applyModelTracePayload(ctx, payload)
+	if lowCostProbe(ctx) {
+		payload["max_completion_tokens"] = 128
+		delete(payload, "reasoning_effort")
+	}
 	payloadBytes, _ := json.Marshal(payload)
 	payloadBytes, err := normalizeMistralChatRequest(account, payloadBytes)
 	if err != nil {
@@ -2688,6 +2739,9 @@ func (s *AccountTestService) testOpenAIChatCompletionsConnection(
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
+		if isCialloRequest(ctx) {
+			return s.sendHTTPErrorAndEnd(c, resp.StatusCode, fmt.Sprintf("Chat Completions API (/v1/chat/completions) returned %d:", resp.StatusCode))
+		}
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode == http.StatusTooManyRequests {
 			s.reconcileOpenAI429State(ctx, account, resp.Header, body)

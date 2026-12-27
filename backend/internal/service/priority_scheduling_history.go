@@ -81,7 +81,29 @@ func (s *OpenAIGatewayService) prioritySignals(req OpenAIAccountScheduleRequest,
 // Cache by model/group/window, with a bounded union of recently seen accounts.
 // Candidate churn must not erase evidence for peers. Never query on the request
 // goroutine; two workers and bounded scopes also apply to dashboard refreshes.
-func (s *OpenAIGatewayService) priorityHistory(req OpenAIAccountScheduleRequest, c PrioritySchedulingConfig, accounts []openAIAccountCandidateScore) priorityHistoryResult {
+func (s *OpenAIGatewayService) priorityHistory(req OpenAIAccountScheduleRequest, c PrioritySchedulingConfig, accounts []openAIAccountCandidateScore) (result priorityHistoryResult) {
+	defer func() {
+		pooled := false
+		for _, item := range accounts {
+			if item.account != nil && parseExtraInt(item.account.Extra["upstream_pool_id"]) > 0 {
+				pooled = true
+				break
+			}
+		}
+		if !pooled {
+			return
+		}
+		copySignals := make(map[int64]PrioritySchedulingSignal, len(result.signals))
+		for id, signal := range result.signals {
+			copySignals[id] = signal
+		}
+		for _, item := range accounts {
+			if item.account != nil && parseExtraInt(item.account.Extra["upstream_pool_id"]) > 0 {
+				copySignals[item.account.ID] = upstreamScopedPrioritySignal(s.openaiAccountStats, req, item.account, copySignals[item.account.ID], time.Now())
+			}
+		}
+		result.signals = copySignals
+	}()
 	reader, ok := s.usageLogRepo.(PrioritySchedulingSignalReader)
 	if !ok {
 		return priorityHistoryResult{status: "unavailable"}
@@ -171,7 +193,7 @@ func (s *OpenAIGatewayService) priorityHistory(req OpenAIAccountScheduleRequest,
 			value := *req.GroupID
 			group = &value
 		}
-		query := PrioritySchedulingQuery{LatencyPercentile: c.LatencyPercentile, LatencyMeasurement: c.LatencyMeasurement, TargetTTFTMs: c.TargetTTFTMs, AccountIDs: ids, Model: priorityHistoryModel(req), QualityModel: strings.TrimSpace(req.RequestedModel), GroupID: group, UsageUntil: now, UsageSince: now.Add(-time.Duration(c.WindowMinutes) * time.Minute), QualitySince: now.Add(-time.Duration(c.QualityMaxAgeHours) * time.Hour)}
+		query := PrioritySchedulingQuery{PerModel: c.perModel(), ErrorWindowMinutes: c.ErrorRateWindowMinutes, LatencyPercentile: c.LatencyPercentile, LatencyMeasurement: c.LatencyMeasurement, TargetTTFTMs: c.TargetTTFTMs, AccountIDs: ids, Model: priorityHistoryModel(req), QualityModel: strings.TrimSpace(req.RequestedModel), GroupID: group, UsageUntil: now, UsageSince: now.Add(-time.Duration(c.WindowMinutes) * time.Minute), QualitySince: now.Add(-time.Duration(c.QualityMaxAgeHours) * time.Hour)}
 		if req.ObservationEffortScoped {
 			value := req.ObservationEffort
 			query.ObservationEffort = &value
@@ -247,12 +269,17 @@ func (s *OpenAIGatewayService) priorityHistory(req OpenAIAccountScheduleRequest,
 			// A completed call may commit just after the previous read. Revisit
 			// cold accounts without billing hooks, synthetic samples or a query per
 			// completion. Two workers, 32 scopes and the global rolling launch budget bound SQL.
+			// Per model, some account is nearly always cold; only an entirely cold
+			// scope is worth the shorter interval.
 			ttl := priorityHistoryTTL
+			cold := 0
 			for _, signal := range entry.signals {
 				if signal.Performance == nil || (max(max(signal.Performance.TTFTSamples, signal.Performance.TPSSamples), signal.ProfitSamples) < c.MinSamples) {
-					ttl = priorityHistoryColdTTL
-					break
+					cold++
 				}
+			}
+			if cold > 0 && (!c.perModel() || cold == len(entry.signals)) {
+				ttl = priorityHistoryColdTTL
 			}
 			entry.expires = entry.observed.Add(ttl)
 		}()

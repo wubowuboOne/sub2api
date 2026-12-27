@@ -18,6 +18,8 @@ type SystemSettings struct {
 	OpenAICodexTicketFailClosed         bool
 	OpenAICodexTicketStrategy           string
 	RegistrationEnabled                 bool
+	emailCodeProtectionRaw              string
+	EmailCodeProtection                 EmailCodeProtection
 	LoginRateLimitEnabled               bool // 登录频率限制与失败 IP 封禁（默认开启）
 	RegistrationIPLimitEnabled          bool // 同一 IP 最多注册两个账号（默认开启）
 	EmailVerifyEnabled                  bool
@@ -54,6 +56,7 @@ type SystemSettings struct {
 	TurnstileSiteKey                       string
 	TurnstileSecretKey                     string
 	TurnstileSecretKeyConfigured           bool
+	TurnstileLoginExemptThreshold          float64 // 登录 Turnstile 累计充值豁免阈值（0=关闭豁免）
 	TencentCaptchaEnabled                  bool
 	TencentCaptchaAppID                    string
 	TencentCaptchaAppSecretKey             string
@@ -166,23 +169,34 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string
 	GoogleOAuthFrontendRedirectURL    string
 
-	SiteName                    string
-	SiteLogo                    string
-	SiteSubtitle                string
-	APIBaseURL                  string
-	ContactInfo                 string
-	DocURL                      string
-	HomeContent                 string
-	CompactHomeEnabled          bool
-	HideCcsImportButton         bool
-	PurchaseSubscriptionEnabled bool
-	PurchaseSubscriptionURL     string
-	TableDefaultPageSize        int
-	TablePageSizeOptions        []int
-	CatfkEnabled                bool
-	CatfkShopURL                string
-	CustomMenuItems             string // JSON array of custom menu items
-	CustomEndpoints             string // JSON array of custom endpoints
+	SiteName                         string
+	SiteLogo                         string
+	SiteSubtitle                     string
+	APIBaseURL                       string
+	ContactInfo                      string
+	DocURL                           string
+	HomeContent                      string
+	CompactHomeEnabled               bool
+	HideCcsImportButton              bool
+	PurchaseSubscriptionEnabled      bool
+	PurchaseSubscriptionURL          string
+	TableDefaultPageSize             int
+	TablePageSizeOptions             []int
+	CatfkEnabled                     bool
+	CatfkShopURL                     string
+	LiandongEnabled                  bool
+	LiandongDisplayName              string
+	LiandongShopURL                  string
+	LiandongMerchantToken            string
+	LiandongMerchantTokenConfigured  bool
+	LiandongMerchantCookie           string
+	LiandongMerchantCookieConfigured bool
+	LiandongProxyID                  int64
+	LiandongProxyURL                 string
+	LiandongGoodsMap                 string
+	LiandongSyncPricing              bool
+	CustomMenuItems                  string // JSON array of custom menu items
+	CustomEndpoints                  string // JSON array of custom endpoints
 
 	DefaultConcurrency                int
 	DefaultBalance                    float64
@@ -257,12 +271,14 @@ type SystemSettings struct {
 	SubscriptionEnabled              bool `json:"subscription_enabled"`
 	APIKeyMultiGroupEnabled          bool `json:"api_key_multi_group_enabled"`
 	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
+	APIKeyGroupFailoverEnabled       bool `json:"api_key_group_failover_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled            bool                       `json:"model_plaza_enabled"`
 	ModelPlazaMode               string                     `json:"model_plaza_mode"`
 	ModelPlazaRequireAuth        bool                       `json:"model_plaza_require_auth"`
 	ModelPlazaPerformanceEnabled bool                       `json:"model_plaza_performance_enabled"`
+	ModelPlazaScoresEnabled      bool                       `json:"model_plaza_scores_enabled"`
 	ModelPlazaDescription        string                     `json:"model_plaza_description"`
 	ModelPlazaUSDToCNYRate       float64                    `json:"model_plaza_usd_to_cny_rate"`
 	ModelPlazaCurrency           ModelPlazaCurrencySettings `json:"model_plaza_currency"`
@@ -302,6 +318,8 @@ type SystemSettings struct {
 	OpenAICodexClientVersion               string // 出站声明的 Codex 客户端版本号（管理员覆写）；空值跟随自动同步值
 	OpenAICodexClientVersionSynced         string // 自动同步到的官方最新稳定版版本号（只读展示）
 	OpenAICodexVersionAutoSyncEnabled      bool   // 是否启用 Codex 客户端版本号自动同步（默认 true）
+	ReasoningEffortFallbackEnabled         bool
+	ReasoningEffortFallbackDefault         string
 	OpenAIRequestTimezoneEnabled           bool   // Rewrite request timezones; enabled by default.
 	OpenAIRequestTimezoneAuto              bool   // Resolve timezone through actual egress by default; false retains manual mode.
 	OpenAICodexTicketEnabled               bool   // Codex 292 打票总开关；关闭则不打票不注入
@@ -377,10 +395,12 @@ type SystemSettings struct {
 	// 允许终端用户在用量页查看自己的失败请求
 	ErrorRequestsBalanceMode    string
 	AllowUserViewErrorRequests  bool
+	SidebarHiddenMenuItems      []string
 	SmartOpsHiddenMenuItems     []string // Sidebar presentation only; does not disable jobs or routes.
 	RequestCaptureEnabled       bool
 	RequestCaptureQuotaMiB      int64
 	RequestCaptureRetentionDays int
+	PaofuOpsEnabled             bool
 	// 使用详情中长上下文计费 x2 徽标的展示开关（默认开启）
 	ExcelBPSImageMode                     string
 	UsageShowLongContextBadge             bool
@@ -500,6 +520,8 @@ type PublicSettings struct {
 
 	// Pelican showcase feature (user-facing gallery; limits stay admin-only)
 	PelicanShowcaseEnabled bool `json:"pelican_showcase_enabled"`
+
+	SidebarHiddenMenuItems []string `json:"sidebar_hidden_menu_items"`
 
 	// Subscription feature switch (see SystemSettings.SubscriptionEnabled)
 	SubscriptionEnabled     bool `json:"subscription_enabled"`
@@ -669,6 +691,8 @@ const (
 
 // BetaPolicyRule 单条 Beta 策略规则
 type BetaPolicyRule struct {
+	AllowAccountIDs      []int64  `json:"allow_account_ids,omitempty"`
+	AllowGroupIDs        []int64  `json:"allow_group_ids,omitempty"`
 	BetaToken            string   `json:"beta_token"`                       // beta token 值
 	Action               string   `json:"action"`                           // "pass" | "filter" | "block"
 	Scope                string   `json:"scope"`                            // "all" | "oauth" | "apikey" | "bedrock"

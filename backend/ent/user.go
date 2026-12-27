@@ -42,6 +42,8 @@ type User struct {
 	Status string `json:"status,omitempty"`
 	// SubsiteID holds the value of the "subsite_id" field.
 	SubsiteID *int64 `json:"subsite_id,omitempty"`
+	// SupplierID holds the value of the "supplier_id" field.
+	SupplierID *int64 `json:"supplier_id,omitempty"`
 	// Username holds the value of the "username" field.
 	Username string `json:"username,omitempty"`
 	// Notes holds the value of the "notes" field.
@@ -72,6 +74,12 @@ type User struct {
 	TotalRecharged float64 `json:"total_recharged,omitempty"`
 	// RpmLimit holds the value of the "rpm_limit" field.
 	RpmLimit int `json:"rpm_limit,omitempty"`
+	// SupportTicketBanned holds the value of the "support_ticket_banned" field.
+	SupportTicketBanned bool `json:"support_ticket_banned,omitempty"`
+	// SupportTicketTempBannedUntil holds the value of the "support_ticket_temp_banned_until" field.
+	SupportTicketTempBannedUntil *time.Time `json:"support_ticket_temp_banned_until,omitempty"`
+	// SupportTicketPenaltyStage holds the value of the "support_ticket_penalty_stage" field.
+	SupportTicketPenaltyStage int `json:"support_ticket_penalty_stage,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the UserQuery when eager-loading is set.
 	Edges        UserEdges `json:"edges"`
@@ -246,15 +254,15 @@ func (*User) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case user.FieldObserverGroupIds:
 			values[i] = new([]byte)
-		case user.FieldTotpEnabled, user.FieldRestrictPublicGroups, user.FieldBalanceNotifyEnabled:
+		case user.FieldTotpEnabled, user.FieldRestrictPublicGroups, user.FieldBalanceNotifyEnabled, user.FieldSupportTicketBanned:
 			values[i] = new(sql.NullBool)
 		case user.FieldBalance, user.FieldFrozenBalance, user.FieldBalanceNotifyThreshold, user.FieldTotalRecharged:
 			values[i] = new(sql.NullFloat64)
-		case user.FieldID, user.FieldConcurrency, user.FieldSubsiteID, user.FieldRpmLimit:
+		case user.FieldID, user.FieldConcurrency, user.FieldSubsiteID, user.FieldSupplierID, user.FieldRpmLimit, user.FieldSupportTicketPenaltyStage:
 			values[i] = new(sql.NullInt64)
 		case user.FieldEmail, user.FieldPasswordHash, user.FieldRole, user.FieldStatus, user.FieldUsername, user.FieldNotes, user.FieldTotpSecretEncrypted, user.FieldSignupSource, user.FieldBalanceNotifyThresholdType, user.FieldBalanceNotifyExtraEmails:
 			values[i] = new(sql.NullString)
-		case user.FieldCreatedAt, user.FieldUpdatedAt, user.FieldDeletedAt, user.FieldTotpEnabledAt, user.FieldLastLoginAt, user.FieldLastActiveAt:
+		case user.FieldCreatedAt, user.FieldUpdatedAt, user.FieldDeletedAt, user.FieldTotpEnabledAt, user.FieldLastLoginAt, user.FieldLastActiveAt, user.FieldSupportTicketTempBannedUntil:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -353,6 +361,13 @@ func (_m *User) assignValues(columns []string, values []any) error {
 				_m.SubsiteID = new(int64)
 				*_m.SubsiteID = value.Int64
 			}
+		case user.FieldSupplierID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field supplier_id", values[i])
+			} else if value.Valid {
+				_m.SupplierID = new(int64)
+				*_m.SupplierID = value.Int64
+			}
 		case user.FieldUsername:
 			if value, ok := values[i].(*sql.NullString); !ok {
 				return fmt.Errorf("unexpected type %T for field username", values[i])
@@ -447,6 +462,25 @@ func (_m *User) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field rpm_limit", values[i])
 			} else if value.Valid {
 				_m.RpmLimit = int(value.Int64)
+			}
+		case user.FieldSupportTicketBanned:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field support_ticket_banned", values[i])
+			} else if value.Valid {
+				_m.SupportTicketBanned = value.Bool
+			}
+		case user.FieldSupportTicketTempBannedUntil:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field support_ticket_temp_banned_until", values[i])
+			} else if value.Valid {
+				_m.SupportTicketTempBannedUntil = new(time.Time)
+				*_m.SupportTicketTempBannedUntil = value.Time
+			}
+		case user.FieldSupportTicketPenaltyStage:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field support_ticket_penalty_stage", values[i])
+			} else if value.Valid {
+				_m.SupportTicketPenaltyStage = int(value.Int64)
 			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
@@ -594,6 +628,11 @@ func (_m *User) String() string {
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
+	if v := _m.SupplierID; v != nil {
+		builder.WriteString("supplier_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
 	builder.WriteString("username=")
 	builder.WriteString(_m.Username)
 	builder.WriteString(", ")
@@ -648,6 +687,17 @@ func (_m *User) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("rpm_limit=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RpmLimit))
+	builder.WriteString(", ")
+	builder.WriteString("support_ticket_banned=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SupportTicketBanned))
+	builder.WriteString(", ")
+	if v := _m.SupportTicketTempBannedUntil; v != nil {
+		builder.WriteString("support_ticket_temp_banned_until=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("support_ticket_penalty_stage=")
+	builder.WriteString(fmt.Sprintf("%v", _m.SupportTicketPenaltyStage))
 	builder.WriteByte(')')
 	return builder.String()
 }

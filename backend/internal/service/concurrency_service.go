@@ -238,8 +238,10 @@ const (
 
 // ConcurrencyService 管理账号和用户的并发限制。
 type ConcurrencyService struct {
-	cache             ConcurrencyCache
-	performancePauses PerformancePauseReader
+	cache                ConcurrencyCache
+	upstreamPoolAccounts UpstreamPoolAccountReader
+	providerLimits       *providerLimits
+	performancePauses    PerformancePauseReader
 
 	accountLoadCacheTTL atomic.Int64
 	accountLoadCacheMu  sync.RWMutex
@@ -433,6 +435,11 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			}
 		}
 	}
+	// Runtime checks above must not hold a second database connection.
+	return s.acquireWithinProvider(ctx, accountID, maxConcurrency)
+}
+
+func (s *ConcurrencyService) acquireIndependentAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
 	if maxConcurrency <= 0 {
 		return &AcquireResult{
 			Acquired:    true,
@@ -829,7 +836,12 @@ func (s *ConcurrencyService) fetchAccountsLoadBatch(ctx context.Context, account
 	}
 	redisCtx, cancel := context.WithTimeout(baseCtx, accountLoadBatchFetchTimeout)
 	defer cancel()
-	return s.cache.GetAccountsLoadBatch(redisCtx, accounts)
+	loads, err := s.cache.GetAccountsLoadBatch(redisCtx, accounts)
+	if err != nil {
+		return nil, err
+	}
+	s.raiseLoadsToProvider(redisCtx, loads)
+	return loads, nil
 }
 
 func (s *ConcurrencyService) getCachedAccountLoadBatch(key string, now time.Time) (map[int64]*AccountLoadInfo, bool) {
