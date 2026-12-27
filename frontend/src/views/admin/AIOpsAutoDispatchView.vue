@@ -38,8 +38,9 @@
               <p v-else-if="!primarySearch.trim()" class="mt-1 text-xs text-gray-500">{{ t('aiOpsAutoDispatch.searchNeedQuery') }}</p>
               <p v-if="primarySearchTruncated" class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.searchTruncated') }}</p>
               <div class="mt-2 max-h-56 space-y-1 overflow-y-auto rounded border border-gray-200 p-2 dark:border-dark-700" role="listbox" :aria-label="t('aiOpsAutoDispatch.primary')">
-                <button v-for="account in filteredPrimaryCandidates" :key="account.account_id" type="button" role="option" :aria-selected="primaryId === account.account_id" :data-testid="`dispatch-primary-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :class="primaryId === account.account_id ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300' : ''" :disabled="locked" @click="primaryId = account.account_id">
+                <button v-for="account in filteredPrimaryCandidates" :key="account.account_id" type="button" role="option" :aria-selected="primaryId === account.account_id" :data-testid="`dispatch-primary-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :class="primaryId === account.account_id ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/20 dark:text-primary-300' : ''" :disabled="locked || isQualityBlocked(account)" @click="primaryId = account.account_id">
                   <span class="min-w-0 truncate">{{ account.name }} #{{ account.account_id }}</span>
+                  <span v-if="isQualityBlocked(account)" class="ml-2 shrink-0 text-xs text-red-600 dark:text-red-400">{{ t('aiOpsAutoDispatch.qualityBlocked') }}</span>
                   <span v-if="primaryId === account.account_id" class="ml-2 text-xs">{{ t('aiOpsAutoDispatch.selected') }}</span>
                 </button>
                 <p v-if="primarySearchState === 'done' && !filteredPrimaryCandidates.length" class="px-2 py-3 text-xs text-gray-500">{{ primarySearchCandidates.length ? t('aiOpsAutoDispatch.searchNoEligibleAccounts') : t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
@@ -55,9 +56,10 @@
               <p v-else-if="backupSearchState === 'done' && filteredBackupCandidates.length" class="mb-2 text-xs text-gray-500" role="status" aria-live="polite">{{ t('aiOpsAutoDispatch.searchResultCount', { count: filteredBackupCandidates.length }) }}</p>
               <p v-if="backupSearchTruncated" class="mb-2 text-xs text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.searchTruncated') }}</p>
               <div v-if="backupSearch.trim()" class="mb-3 max-h-48 space-y-1 overflow-y-auto rounded border border-gray-200 p-2 dark:border-dark-700" role="listbox" :aria-label="t('aiOpsAutoDispatch.searchBackupAccounts')">
-                <button v-for="account in filteredBackupCandidates" :key="account.account_id" type="button" role="option" :data-testid="`dispatch-backup-search-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :disabled="locked" @click="addBackup(account.account_id)">
+                <button v-for="account in filteredBackupCandidates" :key="account.account_id" type="button" role="option" :data-testid="`dispatch-backup-search-option-${account.account_id}`" class="flex w-full items-center justify-between rounded px-2 py-2 text-left hover:bg-gray-50 dark:hover:bg-dark-700" :disabled="locked || isQualityBlocked(account)" @click="addBackup(account.account_id)">
                   <span class="min-w-0 truncate">{{ account.name }} #{{ account.account_id }}</span>
-                  <span class="ml-2 text-xs text-primary-600 dark:text-primary-300">{{ t('aiOpsAutoDispatch.addBackup') }}</span>
+                  <span v-if="isQualityBlocked(account)" class="ml-2 shrink-0 text-xs text-red-600 dark:text-red-400">{{ t('aiOpsAutoDispatch.qualityBlocked') }}</span>
+                  <span v-else class="ml-2 text-xs text-primary-600 dark:text-primary-300">{{ t('aiOpsAutoDispatch.addBackup') }}</span>
                 </button>
                 <p v-if="backupSearchState === 'done' && !filteredBackupCandidates.length" class="px-2 py-2 text-xs text-gray-500">{{ backupSearchCandidates.length ? t('aiOpsAutoDispatch.searchNoEligibleAccounts') : t('aiOpsAutoDispatch.noMatchingAccounts') }}</p>
               </div>
@@ -118,6 +120,9 @@
             <div><p class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.firstToken') }} P95 (ms)</p><strong>{{ item.state.first_token_p95_ms ?? '—' }}</strong></div>
           </div>
           <p class="text-xs text-gray-500">{{ t('aiOpsAutoDispatch.observed') }} {{ formatTime(item.state.observed_at) }} · {{ t('aiOpsAutoDispatch.lastProbe') }} {{ formatTime(item.state.last_probe_at) }} · {{ t('aiOpsAutoDispatch.nextProbe') }} {{ formatTime(item.state.next_probe_at) }}</p>
+          <p v-if="item.state.quality_blocked_account_ids?.length" class="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-900/20 dark:text-red-300" role="status" data-testid="dispatch-quality-blocked">
+            {{ t('aiOpsAutoDispatch.qualityBlockedAccounts', { accounts: item.state.quality_blocked_account_ids.map(accountName).join('、') }) }}
+          </p>
           <div class="overflow-x-auto">
             <table class="w-full text-left text-xs">
               <thead><tr class="border-b border-gray-100 dark:border-dark-700"><th class="py-2">{{ t('aiOpsAutoDispatch.time') }}</th><th>{{ t('aiOpsAutoDispatch.event') }}</th><th>{{ t('aiOpsAutoDispatch.account') }}</th><th>{{ t('aiOpsAutoDispatch.detail') }}</th></tr></thead>
@@ -263,6 +268,9 @@ function onBackupSearchInput(event: Event) {
 const filteredPrimaryCandidates = computed(() => primarySearchCandidates.value)
 const availableBackupCandidates = computed(() => backupSearchCandidates.value.filter(item => item.account_id !== primaryId.value && !backupIds.value.includes(item.account_id)))
 const filteredBackupCandidates = computed(() => availableBackupCandidates.value)
+function isQualityBlocked(account: FoundationCandidate): boolean {
+  return account.quality_blocked === true || account.reasons.includes('quality_scheduling_blocked')
+}
 const selectedBackupAccounts = computed(() => backupIds.value.map(id => ({ account_id: id, name: candidatePool.value.find(account => account.account_id === id)?.name ?? '' })))
 const valid = computed(() => {
   if (!poolName.value.trim() || poolName.value.length > 80 || (enabled.value && (!primaryId.value || backupIds.value.length === 0))) return false
@@ -300,7 +308,7 @@ function markIgnoreTemplateCustom() {
   ignoreTemplateId.value = template?.id ?? (current.size === 0 ? 'none' : 'custom')
 }
 function currentAccountName(item: AutoDispatchSnapshot): string {
-  if (item.state.status === 'backup_exhausted') return t('aiOpsAutoDispatch.noActiveAccount')
+  if (item.state.status === 'backup_exhausted' || item.state.status === 'quality_blocked_backup_exhausted' || (item.state.status === 'quality_blocked_primary' && !item.state.active_backup_id)) return t('aiOpsAutoDispatch.noActiveAccount')
   return accountName(item.state.active_backup_id || item.policy.primary.account_id)
 }
 function applyPolicy(item?: AutoDispatchSnapshot) {

@@ -77,6 +77,90 @@ func TestAutoDispatchAccountsInUseIgnoresInactiveFailoverTimestamp(t *testing.T)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestSetAutoDispatchSchedulableBlocksQualityQuarantinedAccount(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
+		WithArgs(int64(12), int64(7)).
+		WillReturnRows(sqlmock.NewRows([]string{"ai_ops_revision"}).AddRow(int64(7)))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')")).
+		WithArgs(int64(12)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	_, err = setAutoDispatchSchedulable(context.Background(), tx, 12, 7, true)
+	require.ErrorIs(t, err, service.ErrAIOpsQualityBlocked)
+	mock.ExpectRollback()
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAutoDispatchDisableTransfersSchedulingOwnershipFromQuality(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta("UPDATE accounts SET schedulable=$3,updated_at=NOW() WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL RETURNING ai_ops_revision")).
+		WithArgs(int64(12), int64(7), false).
+		WillReturnRows(sqlmock.NewRows([]string{"ai_ops_revision"}).AddRow(int64(7)))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE account_quality_states s")).
+		WithArgs(int64(12)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	_, err = setAutoDispatchSchedulable(context.Background(), tx, 12, 7, false)
+	require.NoError(t, err)
+	mock.ExpectRollback()
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRestoreAutoDispatchKeepsBackupWhenPrimaryIsQualityBlocked(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
+		WithArgs(int64(11), int64(4)).
+		WillReturnRows(sqlmock.NewRows([]string{"ai_ops_revision"}).AddRow(int64(4)))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')")).
+		WithArgs(int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	failoverAt := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	state := service.AIOpsAutoDispatchState{Status: "failover_active", ActiveBackupID: 12, PrimaryRevision: 4, BackupRevisions: map[int64]int64{12: 8}, FailoverAt: &failoverAt}
+	changed, err := restoreAutoDispatch(context.Background(), tx, service.AIOpsAutoDispatchPolicy{Primary: service.AIOpsAutoDispatchAccount{AccountID: 11, Revision: 4}}, &state, failoverAt.Add(time.Hour), "primary_recovered")
+	require.NoError(t, err)
+	require.Empty(t, changed)
+	require.Equal(t, "quality_blocked_primary", state.Status)
+	require.Equal(t, int64(12), state.ActiveBackupID)
+	require.NotNil(t, state.FailoverAt)
+	mock.ExpectRollback()
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAutoDispatchQualityBlockedAccountsReturnsOnlyActiveQuarantines(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT DISTINCT p.account_id")).
+		WithArgs(sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"account_id"}).AddRow(int64(12)))
+	blocked, err := autoDispatchQualityBlockedAccounts(context.Background(), tx, []int64{11, 12, 13})
+	require.NoError(t, err)
+	require.Equal(t, map[int64]bool{12: true}, blocked)
+	mock.ExpectRollback()
+	require.NoError(t, tx.Rollback())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestAutoDispatchPoolWriteErrorMapsDuplicateNameConflict(t *testing.T) {
 	for _, constraint := range []string{"ai_ops_auto_dispatch_policies_scope_pool_name_uidx", "ai_ops_auto_dispatch_policies_global_pool_name_uidx"} {
 		err := autoDispatchPoolWriteError(&pq.Error{Code: "23505", Constraint: constraint})

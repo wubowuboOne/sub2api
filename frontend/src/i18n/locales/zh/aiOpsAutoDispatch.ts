@@ -31,6 +31,8 @@ export default {
   searchFailed: '搜索请求失败，请检查连接后重试。',
   searchResultCount: '找到 {count} 个可用账号。',
   searchNoEligibleAccounts: '搜到了账号，但没有符合主备账号资格的结果。',
+  qualityBlocked: '质量检测失败，禁止启用',
+  qualityBlockedAccounts: '质量运维检测失败并隔离了以下账号；自动调度不会重新启用它们：{accounts}',
   searchTruncated: '匹配账号较多，仅显示前 200 个；请继续输入名称或完整 ID 缩小范围。',
   moveUp: '上移',
   moveDown: '下移',
@@ -77,7 +79,10 @@ export default {
     unsupported_topology: '当前拓扑不支持',
     recovered: '主账号已恢复',
     execution_disabled: '执行未开启',
-    configuration_conflict: '策略配置冲突'
+    configuration_conflict: '策略配置冲突',
+    quality_blocked_primary: '优先账号被质量运维隔离',
+    quality_blocked_backup: '备用账号被质量运维隔离',
+    quality_blocked_backup_exhausted: '质量隔离阻止所有备用账号启用'
   },
   events: {
     policy_enabled: '策略启用',
@@ -87,6 +92,7 @@ export default {
     probe: '恢复探测',
     restored: '切回优先账号',
     ownership_conflict: '外部修改冲突',
-    restore_conflict: '恢复冲突'
+    restore_conflict: '恢复冲突',
+    quality_blocked: '质量检测隔离'
   }
 }

@@ -73,13 +73,14 @@ type qualityState struct {
 	// ModelRateLimits stores the pre-existing native cooldown entry for each
 	// model key so a quality rule can restore it without clearing unrelated
 	// cooldowns.
-	ModelRateLimits     map[string]json.RawMessage `json:"model_rate_limits,omitempty"`
-	ModelApplied        map[string]json.RawMessage `json:"model_applied,omitempty"`
-	PreviousConcurrency *int                       `json:"previous_concurrency,omitempty"`
-	AppliedConcurrency  *int                       `json:"applied_concurrency,omitempty"`
-	RecoveryConcurrency int                        `json:"recovery_concurrency,omitempty"`
-	RecoveryTarget      *int                       `json:"recovery_target,omitempty"`
-	NativeRecovery      bool                       `json:"native_recovery,omitempty"`
+	ModelRateLimits      map[string]json.RawMessage `json:"model_rate_limits,omitempty"`
+	ModelApplied         map[string]json.RawMessage `json:"model_applied,omitempty"`
+	PreviousConcurrency  *int                       `json:"previous_concurrency,omitempty"`
+	AppliedConcurrency   *int                       `json:"applied_concurrency,omitempty"`
+	RecoveryConcurrency  int                        `json:"recovery_concurrency,omitempty"`
+	RecoveryTarget       *int                       `json:"recovery_target,omitempty"`
+	NativeRecovery       bool                       `json:"native_recovery,omitempty"`
+	SchedulingWasEnabled *bool                      `json:"scheduling_was_enabled,omitempty"`
 }
 
 // Lease/version checks, account mutation, ownership and scheduler invalidation
@@ -322,10 +323,16 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		state.Action = q.Action
 		switch q.Action {
 		case "disable_scheduling":
+			wasSchedulable := schedulable
+			state.SchedulingWasEnabled = &wasSchedulable
 			if schedulable {
 				_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=false, updated_at=clock_timestamp() WHERE id=$1`, plan.AccountID)
 				changed = true
 				action = "scheduling_disabled"
+			} else {
+				// Persist the quality quarantine even when another controller already
+				// disabled scheduling. Automatic dispatch must not later re-enable it.
+				action = "scheduling_already_disabled"
 			}
 		case "remove_groups":
 			err = removeQualityGroups(ctx, tx, plan.AccountID, q.RemoveGroupIDs, &state)
@@ -348,6 +355,15 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
 				return "", err
 			}
+		} else if q.Action == "disable_scheduling" {
+			state.AccountVersion = version
+			state.Remaining, err = qualityGroups(ctx, tx, plan.AccountID)
+			if err != nil {
+				return "", err
+			}
+			if err = qualityUpsertState(ctx, tx, plan.ID, state); err != nil {
+				return "", err
+			}
 		}
 	case outcome == "passed" && state.Action != "" && q.AutoRestore:
 		// Restore only the mutation owned by this quality rule. Other account or
@@ -359,13 +375,18 @@ func applyQualityOutcomeWithoutRestTx(ctx context.Context, tx *sql.Tx, plan *ser
 		}
 		switch state.Action {
 		case "disable_scheduling":
-			_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=true, updated_at=clock_timestamp() WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())`, plan.AccountID)
-			if err == nil {
-				var enabled bool
-				err = tx.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, plan.AccountID).Scan(&enabled)
-				if err == nil && !enabled {
-					state.RestoreDiagnostic = qualityRestoreConflict("account_expired")
-					return "restore_conflict", nil
+			// Only restore scheduling when this quality rule observed it enabled
+			// and therefore owns the disable. A prior controller's disabled state
+			// must remain disabled after a passing test.
+			if state.SchedulingWasEnabled == nil || *state.SchedulingWasEnabled {
+				_, err = tx.ExecContext(ctx, `UPDATE accounts SET schedulable=true, updated_at=clock_timestamp() WHERE id=$1 AND (expires_at IS NULL OR expires_at>NOW())`, plan.AccountID)
+				if err == nil {
+					var enabled bool
+					err = tx.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, plan.AccountID).Scan(&enabled)
+					if err == nil && !enabled {
+						state.RestoreDiagnostic = qualityRestoreConflict("account_expired")
+						return "restore_conflict", nil
+					}
 				}
 			}
 		case "remove_groups":

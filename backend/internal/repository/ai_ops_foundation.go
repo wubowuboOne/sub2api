@@ -115,7 +115,9 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
  COALESCE((SELECT array_agg(group_id ORDER BY group_id) FROM account_groups WHERE account_id=a.id),'{}'),
  (COALESCE(c.ai_paused,false) OR EXISTS(SELECT 1 FROM account_performance_monitors m WHERE m.account_id=a.id AND (m.paused OR m.config->>'enabled'='true'))),
  EXISTS(SELECT 1 FROM account_schedulable_timers t WHERE t.account_id=a.id AND t.status='pending'),
- EXISTS(SELECT 1 FROM scheduled_test_plans t WHERE t.account_id=a.id AND t.pelican_config->'quality' IS NOT NULL)
+ EXISTS(SELECT 1 FROM scheduled_test_plans t WHERE t.account_id=a.id AND t.pelican_config->'quality' IS NOT NULL),
+ EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans t ON t.id=s.plan_id
+        WHERE t.account_id=a.id AND s.state->>'action'='disable_scheduling')
  FROM accounts a
  LEFT JOIN LATERAL (
      SELECT ag.group_id,ag.allowed_models
@@ -141,7 +143,7 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 		var v service.AIOpsCandidate
 		var credentials, extra, models []byte
 		var timer, quality, controlled bool
-		if err = rows.Scan(&a.ID, &a.Name, &a.Platform, &a.Type, &a.Status, &a.Schedulable, &v.Revision, &a.ExpiresAt, &a.RateLimitResetAt, &a.OverloadUntil, &a.TempUnschedulableUntil, &a.ParentAccountID, &credentials, &extra, &models, pq.Array(&v.GroupIDs), &controlled, &timer, &quality); err != nil {
+		if err = rows.Scan(&a.ID, &a.Name, &a.Platform, &a.Type, &a.Status, &a.Schedulable, &v.Revision, &a.ExpiresAt, &a.RateLimitResetAt, &a.OverloadUntil, &a.TempUnschedulableUntil, &a.ParentAccountID, &credentials, &extra, &models, pq.Array(&v.GroupIDs), &controlled, &timer, &quality, &v.QualityBlocked); err != nil {
 			return nil, err
 		}
 		var allowed []string
@@ -167,6 +169,9 @@ func readAIOpsFoundationCandidates(ctx context.Context, tx *sql.Tx, scope servic
 		}
 		if !a.Schedulable {
 			v.Reasons = append(v.Reasons, "scheduling_off")
+		}
+		if v.QualityBlocked {
+			v.Reasons = append(v.Reasons, "quality_scheduling_blocked")
 		}
 		was := a.Schedulable
 		a.Schedulable = true

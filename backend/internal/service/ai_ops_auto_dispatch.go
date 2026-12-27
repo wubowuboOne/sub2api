@@ -112,26 +112,27 @@ type AIOpsAutoDispatchProbe struct {
 }
 
 type AIOpsAutoDispatchState struct {
-	Status             string                     `json:"status"`
-	ActiveBackupID     int64                      `json:"active_backup_id,omitempty"`
-	ActiveBackupIndex  int                        `json:"active_backup_index,omitempty"`
-	PrimaryRevision    int64                      `json:"primary_revision,omitempty"`
-	BackupRevisions    map[int64]int64            `json:"backup_revisions,omitempty"`
-	MeasuredAccountID  int64                      `json:"measured_account_id,omitempty"`
-	Requests           int64                      `json:"requests"`
-	Errors             int64                      `json:"errors"`
-	ErrorRate          float64                    `json:"error_rate"`
-	ObservedAt         time.Time                  `json:"observed_at,omitempty"`
-	FailoverAt         *time.Time                 `json:"failover_at,omitempty"`
-	NextProbeAt        *time.Time                 `json:"next_probe_at,omitempty"`
-	ProbeLeaseID       string                     `json:"probe_lease_id,omitempty"`
-	ProbeLeaseUntil    *time.Time                 `json:"probe_lease_until,omitempty"`
-	RecentProbeCount   int                        `json:"recent_probe_count"`
-	RecentProbeSuccess int                        `json:"recent_probe_success"`
-	RecentProbeRate    float64                    `json:"recent_probe_success_rate"`
-	FirstTokenP95MS    *int64                     `json:"first_token_p95_ms,omitempty"`
-	LastProbeAt        *time.Time                 `json:"last_probe_at,omitempty"`
-	History            []AIOpsAutoDispatchHistory `json:"history"`
+	Status                   string                     `json:"status"`
+	QualityBlockedAccountIDs []int64                    `json:"quality_blocked_account_ids,omitempty"`
+	ActiveBackupID           int64                      `json:"active_backup_id,omitempty"`
+	ActiveBackupIndex        int                        `json:"active_backup_index,omitempty"`
+	PrimaryRevision          int64                      `json:"primary_revision,omitempty"`
+	BackupRevisions          map[int64]int64            `json:"backup_revisions,omitempty"`
+	MeasuredAccountID        int64                      `json:"measured_account_id,omitempty"`
+	Requests                 int64                      `json:"requests"`
+	Errors                   int64                      `json:"errors"`
+	ErrorRate                float64                    `json:"error_rate"`
+	ObservedAt               time.Time                  `json:"observed_at,omitempty"`
+	FailoverAt               *time.Time                 `json:"failover_at,omitempty"`
+	NextProbeAt              *time.Time                 `json:"next_probe_at,omitempty"`
+	ProbeLeaseID             string                     `json:"probe_lease_id,omitempty"`
+	ProbeLeaseUntil          *time.Time                 `json:"probe_lease_until,omitempty"`
+	RecentProbeCount         int                        `json:"recent_probe_count"`
+	RecentProbeSuccess       int                        `json:"recent_probe_success"`
+	RecentProbeRate          float64                    `json:"recent_probe_success_rate"`
+	FirstTokenP95MS          *int64                     `json:"first_token_p95_ms,omitempty"`
+	LastProbeAt              *time.Time                 `json:"last_probe_at,omitempty"`
+	History                  []AIOpsAutoDispatchHistory `json:"history"`
 }
 
 type AIOpsAutoDispatchSnapshot struct {

@@ -41,6 +41,7 @@ export interface AutoDispatchProbe {
 }
 export interface AutoDispatchState {
   status: string
+  quality_blocked_account_ids?: number[]
   active_backup_id?: number
   active_backup_index?: number
   measured_account_id?: number

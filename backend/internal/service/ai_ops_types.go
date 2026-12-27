@@ -11,6 +11,7 @@ import (
 var ErrAIOpsConflict = errors.New("AI_OPS_CONFLICT")
 var ErrAIOpsBlocked = errors.New("AI_OPS_BLOCKED")
 var ErrAIOpsUnavailable = errors.New("AI_OPS_UNAVAILABLE")
+var ErrAIOpsQualityBlocked = errors.New("AI_OPS_QUALITY_BLOCKED")
 
 type AIOpsAccountScope struct {
 	AccountID      int64  `json:"account_id"`

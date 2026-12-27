@@ -11,6 +11,53 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestQualityDisableSchedulingDoesNotReenablePreDisabledAccount(t *testing.T) {
+	ctx := context.Background()
+	var account int64
+	var group int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO accounts(name,platform,type,status,schedulable) VALUES('quality-pre-disabled','openai','apikey','active',false) RETURNING id`).Scan(&account))
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `INSERT INTO groups(name,platform) VALUES('quality-pre-disabled-group','openai') RETURNING id`).Scan(&group))
+	defer func() {
+		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM scheduler_outbox WHERE account_id=$1`, account)
+		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM accounts WHERE id=$1`, account)
+		_, _ = integrationDB.ExecContext(ctx, `DELETE FROM groups WHERE id=$1`, group)
+	}()
+	_, err := integrationDB.ExecContext(ctx, `INSERT INTO account_groups(account_id,group_id,priority,allowed_models) VALUES($1,$2,7,'["gpt-test"]')`, account, group)
+	require.NoError(t, err)
+	plans := NewScheduledTestPlanRepository(integrationDB)
+	svc := service.NewScheduledTestService(plans, NewScheduledTestResultRepository(integrationDB))
+	plan, err := svc.CreatePlan(ctx, &service.ScheduledTestPlan{AccountID: account, ModelID: "gpt-test", CronExpression: "*/30 * * * *", Enabled: true, MaxResults: 100, PelicanConfig: &service.PelicanTestConfig{QuestionKind: "candy", Prompt: "test", ReasoningEffort: "high", ParallelCount: 1, Quality: &service.QualityPolicy{ExpectedAnswer: "42", Action: "disable_scheduling", AutoRestore: true}}})
+	require.NoError(t, err)
+	require.NoError(t, plans.TriggerQuality(ctx, plan.ID))
+	plan, err = plans.GetByID(ctx, plan.ID)
+	require.NoError(t, err)
+	now := time.Now().Truncate(time.Microsecond)
+	if plan.NextRunAt != nil && plan.NextRunAt.After(now) {
+		now = *plan.NextRunAt
+	}
+	until := now.Add(15 * time.Minute)
+	ok, err := plans.ClaimPelican(ctx, plan, now, until, now.Add(30*time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok)
+	got, err := plans.ApplyQualityOutcome(ctx, plan, until, "failed")
+	require.NoError(t, err)
+	require.Equal(t, "scheduling_already_disabled", got)
+	var action string
+	var wasEnabled bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT state->>'action',(state->>'scheduling_was_enabled')::boolean FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&action, &wasEnabled))
+	require.Equal(t, "disable_scheduling", action)
+	require.False(t, wasEnabled)
+	got, err = plans.ApplyQualityOutcome(ctx, plan, until, "passed")
+	require.NoError(t, err)
+	require.Equal(t, "restored", got)
+	var schedulable bool
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT schedulable FROM accounts WHERE id=$1`, account).Scan(&schedulable))
+	require.False(t, schedulable, "a passing quality test must not re-enable scheduling owned by another controller")
+	var states int
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `SELECT count(*) FROM account_quality_states WHERE plan_id=$1`, plan.ID).Scan(&states))
+	require.Zero(t, states)
+}
+
 func TestQualityActionsRestoreOwnershipAndStaleRuns(t *testing.T) {
 	ctx := context.Background()
 	for _, action := range []string{"remove_groups", "disable_scheduling"} {

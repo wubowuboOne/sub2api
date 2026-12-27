@@ -14,6 +14,41 @@ import (
 	"github.com/lib/pq"
 )
 
+type autoDispatchQueryer interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func backupIDs(backups []service.AIOpsAutoDispatchAccount) []int64 {
+	ids := make([]int64, 0, len(backups))
+	for _, backup := range backups {
+		ids = append(ids, backup.AccountID)
+	}
+	return ids
+}
+
+func autoDispatchQualityBlockedAccounts(ctx context.Context, q autoDispatchQueryer, accountIDs []int64) (map[int64]bool, error) {
+	blocked := make(map[int64]bool)
+	if len(accountIDs) == 0 {
+		return blocked, nil
+	}
+	rows, err := q.QueryContext(ctx, `SELECT DISTINCT p.account_id
+ FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id
+ WHERE p.account_id=ANY($1::bigint[]) AND s.state->>'action'='disable_scheduling'
+ ORDER BY p.account_id`, pq.Array(accountIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var accountID int64
+		if err = rows.Scan(&accountID); err != nil {
+			return nil, err
+		}
+		blocked[accountID] = true
+	}
+	return blocked, rows.Err()
+}
+
 func (r *accountRepository) ListAIOpsAutoDispatch(ctx context.Context) ([]service.AIOpsAutoDispatchSnapshot, error) {
 	rows, err := r.sql.QueryContext(ctx, `SELECT id,revision,config FROM ai_ops_auto_dispatch_policies ORDER BY id LIMIT 21`)
 	if err != nil {
@@ -38,6 +73,21 @@ func (r *accountRepository) ListAIOpsAutoDispatch(ctx context.Context) ([]servic
 	_ = rows.Close()
 	if len(policies) > 20 {
 		return nil, service.ErrAIOpsBlocked
+	}
+	accountIDs := make([]int64, 0, len(policies)*2)
+	for _, listed := range policies {
+		var p service.AIOpsAutoDispatchPolicy
+		if json.Unmarshal(listed.config, &p) != nil || !p.Valid() || p.ID != listed.id || p.Revision != listed.revision {
+			return nil, service.ErrAIOpsUnavailable
+		}
+		accountIDs = append(accountIDs, p.Primary.AccountID)
+		for _, backup := range p.Backups {
+			accountIDs = append(accountIDs, backup.AccountID)
+		}
+	}
+	qualityBlocked, err := autoDispatchQualityBlockedAccounts(ctx, r.sql, accountIDs)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]service.AIOpsAutoDispatchSnapshot, 0, len(policies))
 	for _, listed := range policies {
@@ -65,6 +115,15 @@ func (r *accountRepository) ListAIOpsAutoDispatch(ctx context.Context) ([]servic
 		}
 		if hasState && json.Unmarshal(stateRaw, &v.State) != nil {
 			return nil, service.ErrAIOpsUnavailable
+		}
+		v.State.QualityBlockedAccountIDs = nil
+		for _, accountID := range append([]int64{p.Primary.AccountID}, backupIDs(p.Backups)...) {
+			if qualityBlocked[accountID] {
+				v.State.QualityBlockedAccountIDs = append(v.State.QualityBlockedAccountIDs, accountID)
+			}
+		}
+		if p.Mode == "automatic" && v.State.FailoverAt == nil && qualityBlocked[p.Primary.AccountID] && v.State.Status != "manual_intervention" {
+			v.State.Status = "quality_blocked_primary"
 		}
 		probes, e := r.sql.QueryContext(ctx, `SELECT id::text,policy_id,account_id,status,first_token_ms,created_at,finished_at FROM ai_ops_auto_dispatch_probes WHERE policy_id=$1 ORDER BY created_at DESC LIMIT 20`, p.ID)
 		if e != nil {
@@ -152,11 +211,11 @@ func (r *accountRepository) SaveAIOpsAutoDispatch(ctx context.Context, p service
 		primaryOK := false
 		backupOK := map[int64]bool{}
 		for _, candidate := range candidates {
-			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision {
+			if candidate.ID == p.Primary.AccountID && candidate.Revision == p.Primary.Revision && !candidate.QualityBlocked {
 				primaryOK = true
 			}
 			for _, backup := range p.Backups {
-				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision {
+				if candidate.ID == backup.AccountID && candidate.Revision == backup.Revision && !candidate.QualityBlocked {
 					backupOK[backup.AccountID] = true
 				}
 			}
@@ -342,6 +401,16 @@ func (r *accountRepository) aiOpsAutoDispatchPolicyTick(ctx context.Context, p s
 	if err != nil {
 		return nil, err
 	}
+	qualityBlocked, err := autoDispatchQualityBlockedAccounts(ctx, tx, append([]int64{p.Primary.AccountID}, backupIDs(p.Backups)...))
+	if err != nil {
+		return nil, err
+	}
+	state.QualityBlockedAccountIDs = state.QualityBlockedAccountIDs[:0]
+	for _, account := range append([]int64{p.Primary.AccountID}, backupIDs(p.Backups)...) {
+		if qualityBlocked[account] {
+			state.QualityBlockedAccountIDs = append(state.QualityBlockedAccountIDs, account)
+		}
+	}
 	var changed []int64
 	var job *service.AIOpsAutoDispatchProbeJob
 	if p.Mode == "disabled" {
@@ -376,6 +445,9 @@ func (r *accountRepository) aiOpsAutoDispatchPolicyTick(ctx context.Context, p s
 		}
 		return nil, tx.Commit()
 	}
+	if (state.Status == "quality_blocked_primary" || state.Status == "quality_blocked_backup" || state.Status == "quality_blocked_backup_exhausted") && len(state.QualityBlockedAccountIDs) == 0 {
+		state.Status = "ready"
+	}
 	if state.Status == "" || state.Status == "disabled" || state.Status == "recovered" {
 		state.Status = "ready"
 	}
@@ -399,17 +471,57 @@ func (r *accountRepository) aiOpsAutoDispatchPolicyTick(ctx context.Context, p s
 		if state.Requests >= int64(p.MinSamples) && state.ErrorRate >= float64(p.ErrorRatePercent) {
 			if !writeEnabled {
 				state.Status = "threshold_reached_execution_disabled"
-			} else if state.Status != "failover_active" {
+			} else if state.Status != "failover_active" && state.Status != "quality_blocked_backup_exhausted" {
 				changed, err = activateAutoDispatchBackup(ctx, tx, p, &state, now)
 				if err != nil {
 					return nil, err
 				}
 			}
 		}
+		if state.Status == "ready" && qualityBlocked[p.Primary.AccountID] {
+			state.Status = "quality_blocked_primary"
+		}
 	} else {
-		if !autoDispatchAccountsStillOwned(ctx, tx, p, state) {
+		accountsStillOwned := autoDispatchAccountsStillOwned(ctx, tx, p, state)
+		if !accountsStillOwned && state.ActiveBackupID > 0 {
+			// A quality result can commit after the first blocked-account snapshot
+			// but before the ownership check. Refresh once so its intentional
+			// disable is not mistaken for an unrelated operator edit.
+			refreshed, refreshErr := autoDispatchQualityBlockedAccounts(ctx, tx, append([]int64{p.Primary.AccountID}, backupIDs(p.Backups)...))
+			if refreshErr != nil {
+				return nil, refreshErr
+			}
+			if refreshed[state.ActiveBackupID] {
+				qualityBlocked = refreshed
+				state.QualityBlockedAccountIDs = state.QualityBlockedAccountIDs[:0]
+				for _, account := range append([]int64{p.Primary.AccountID}, backupIDs(p.Backups)...) {
+					if refreshed[account] {
+						state.QualityBlockedAccountIDs = append(state.QualityBlockedAccountIDs, account)
+					}
+				}
+				accountsStillOwned = autoDispatchAccountsStillOwned(ctx, tx, p, state)
+			}
+		}
+		if !accountsStillOwned {
 			state.Status = "manual_intervention"
 			state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: "ownership_conflict", Detail: "account state changed outside automatic dispatch"})
+		} else if state.ActiveBackupID > 0 && qualityBlocked[state.ActiveBackupID] && writeEnabled {
+			if state.ActiveBackupIndex >= len(p.Backups) {
+				state.Status = "quality_blocked_backup_exhausted"
+			} else {
+				global, policyErr := readAIOpsPolicy(ctx, tx)
+				if policyErr != nil {
+					return nil, policyErr
+				}
+				if global.Halted {
+					state.Status = "global_halt"
+				} else {
+					changed, err = rotateAutoDispatchBackup(ctx, tx, p, &state, now)
+					if err != nil {
+						return nil, err
+					}
+				}
+			}
 		} else if state.ActiveBackupID > 0 && state.Status != "backup_exhausted" && state.Requests >= int64(p.MinSamples) && state.ErrorRate >= float64(p.ErrorRatePercent) && writeEnabled {
 			global, policyErr := readAIOpsPolicy(ctx, tx)
 			if policyErr != nil {
@@ -434,11 +546,14 @@ func (r *accountRepository) aiOpsAutoDispatchPolicyTick(ctx context.Context, p s
 					return nil, restoreErr
 				}
 				changed = append(changed, restored...)
-			} else if writeEnabled && probeAvailable && state.Status != "global_halt" && autoDispatchProbeDue(state, now) {
+			} else if writeEnabled && probeAvailable && !qualityBlocked[p.Primary.AccountID] && state.Status != "global_halt" && autoDispatchProbeDue(state, now) {
 				job, err = reserveAutoDispatchProbe(ctx, tx, p, &state, now)
 				if err != nil {
 					return nil, err
 				}
+			}
+			if qualityBlocked[p.Primary.AccountID] && state.Status == "failover_active" {
+				state.Status = "quality_blocked_primary"
 			}
 		}
 	}
@@ -526,11 +641,27 @@ func activateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOps
 		state.Status = "configuration_conflict"
 		return nil, nil
 	}
-	backup := p.Backups[0]
+	backupIndex := -1
+	for index, candidate := range p.Backups {
+		if !containsAccountID(state.QualityBlockedAccountIDs, candidate.AccountID) {
+			backupIndex = index
+			break
+		}
+	}
+	if backupIndex < 0 {
+		state.Status = "quality_blocked_backup_exhausted"
+		state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: "quality_blocked", Detail: "quality tests blocked every configured backup; the primary remains unchanged"})
+		return nil, nil
+	}
+	backup := p.Backups[backupIndex]
 	// Keep the primary schedulable until the replacement account has been
 	// enabled successfully. A later error rolls back both changes together.
 	backupRevision, err := setAutoDispatchSchedulable(ctx, tx, backup.AccountID, backup.Revision, true)
 	if err != nil {
+		if errors.Is(err, service.ErrAIOpsQualityBlocked) {
+			state.Status = "quality_blocked_backup_exhausted"
+			return nil, nil
+		}
 		return nil, err
 	}
 	primaryRevision, err := setAutoDispatchSchedulable(ctx, tx, p.Primary.AccountID, p.Primary.Revision, false)
@@ -545,7 +676,7 @@ func activateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOps
 	}
 	state.Status = "failover_active"
 	state.ActiveBackupID = backup.AccountID
-	state.ActiveBackupIndex = 0
+	state.ActiveBackupIndex = backupIndex
 	state.PrimaryRevision = primaryRevision
 	state.BackupRevisions = map[int64]int64{backup.AccountID: backupRevision}
 	state.FailoverAt = &now
@@ -559,12 +690,24 @@ func activateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOps
 func rotateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDispatchPolicy, state *service.AIOpsAutoDispatchState, now time.Time) ([]int64, error) {
 	current := state.ActiveBackupID
 	nextIndex := state.ActiveBackupIndex + 1
+	blockedBackupSkipped := false
+	for nextIndex < len(p.Backups) && containsAccountID(state.QualityBlockedAccountIDs, p.Backups[nextIndex].AccountID) {
+		blockedBackupSkipped = true
+		nextIndex++
+	}
 	if nextIndex >= len(p.Backups) {
 		// Do not strand the group with no schedulable account. Keep serving from
 		// the last backup until primary recovery probes pass and restore it.
 		state.ActiveBackupIndex = len(p.Backups)
 		state.Status = "backup_exhausted"
-		state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: "backup_exhausted", AccountID: current, Requests: state.Requests, Errors: state.Errors, ErrorRate: state.ErrorRate, Detail: "all backups reached the threshold; last backup remains enabled until primary recovery"})
+		detail := "all backups reached the threshold; last backup remains enabled until primary recovery"
+		kind := "backup_exhausted"
+		if blockedBackupSkipped || containsAccountID(state.QualityBlockedAccountIDs, current) {
+			state.Status = "quality_blocked_backup_exhausted"
+			kind = "quality_blocked"
+			detail = "quality-failed backups were skipped; no eligible backup remains to switch to"
+		}
+		state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: kind, AccountID: current, Requests: state.Requests, Errors: state.Errors, ErrorRate: state.ErrorRate, Detail: detail})
 		return nil, nil
 	}
 
@@ -573,6 +716,10 @@ func rotateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOpsAu
 	// group; if that publication fails, the current cached route remains usable.
 	nextRevision, err := setAutoDispatchSchedulable(ctx, tx, next.AccountID, next.Revision, true)
 	if err != nil {
+		if errors.Is(err, service.ErrAIOpsQualityBlocked) {
+			state.Status = "quality_blocked_backup"
+			return nil, nil
+		}
 		return nil, err
 	}
 	currentRevision := state.BackupRevisions[current]
@@ -595,6 +742,13 @@ func rotateAutoDispatchBackup(ctx context.Context, tx *sql.Tx, p service.AIOpsAu
 func restoreAutoDispatch(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDispatchPolicy, state *service.AIOpsAutoDispatchState, now time.Time, reason string) ([]int64, error) {
 	primaryRevision, err := setAutoDispatchSchedulable(ctx, tx, p.Primary.AccountID, state.PrimaryRevision, true)
 	if err != nil {
+		if errors.Is(err, service.ErrAIOpsQualityBlocked) {
+			state.Status = "quality_blocked_primary"
+			if len(state.History) == 0 || state.History[len(state.History)-1].Kind != "quality_blocked" || state.History[len(state.History)-1].AccountID != p.Primary.AccountID {
+				state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: "quality_blocked", AccountID: p.Primary.AccountID, Detail: "quality test failed; primary remains disabled and the active backup is retained"})
+			}
+			return nil, nil
+		}
 		state.Status = "manual_intervention"
 		state.History = appendDispatchHistory(state.History, service.AIOpsAutoDispatchHistory{At: now, Kind: "restore_conflict", Detail: "primary account changed outside automatic dispatch"})
 		return nil, nil
@@ -625,6 +779,26 @@ func restoreAutoDispatch(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDis
 }
 
 func setAutoDispatchSchedulable(ctx context.Context, tx *sql.Tx, accountID, expected int64, enabled bool) (int64, error) {
+	if enabled {
+		// Lock the account before checking the quality lease. Quality actions lock
+		// this same row before persisting their state, so an enable cannot pass a
+		// stale snapshot and race past a newly committed quarantine.
+		var revision int64
+		err := tx.QueryRowContext(ctx, `SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE`, accountID, expected).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, service.ErrAIOpsConflict
+		}
+		if err != nil {
+			return 0, err
+		}
+		var blocked bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')`, accountID).Scan(&blocked); err != nil {
+			return 0, err
+		}
+		if blocked {
+			return 0, service.ErrAIOpsQualityBlocked
+		}
+	}
 	var next int64
 	// The desired state is idempotent: an account may already be enabled or
 	// disabled when a pool is activated/rotated. The revision check still
@@ -633,7 +807,25 @@ func setAutoDispatchSchedulable(ctx context.Context, tx *sql.Tx, accountID, expe
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrAIOpsConflict
 	}
+	if err == nil && !enabled {
+		// If dispatch deliberately leaves a quality-quarantined account off,
+		// transfer scheduling ownership to the dispatcher. A later passing
+		// quality test must not re-enable an account the pool has rotated away.
+		_, err = tx.ExecContext(ctx, `UPDATE account_quality_states s
+ SET state=jsonb_set(s.state,'{scheduling_was_enabled}','false'::jsonb,true)
+ FROM scheduled_test_plans p
+ WHERE p.id=s.plan_id AND p.account_id=$1 AND s.state->>'action'='disable_scheduling'`, accountID)
+	}
 	return next, err
+}
+
+func containsAccountID(ids []int64, accountID int64) bool {
+	for _, id := range ids {
+		if id == accountID {
+			return true
+		}
+	}
+	return false
 }
 
 func autoDispatchAccountsStillOwned(ctx context.Context, tx *sql.Tx, p service.AIOpsAutoDispatchPolicy, state service.AIOpsAutoDispatchState) bool {
@@ -645,7 +837,8 @@ func autoDispatchAccountsStillOwned(ctx context.Context, tx *sql.Tx, p service.A
 	if state.ActiveBackupID == 0 {
 		return true
 	}
-	if err := tx.QueryRowContext(ctx, `SELECT schedulable,ai_ops_revision FROM accounts WHERE id=$1 AND deleted_at IS NULL`, state.ActiveBackupID).Scan(&schedulable, &revision); err != nil || !schedulable || revision != state.BackupRevisions[state.ActiveBackupID] {
+	wantBackupSchedulable := !containsAccountID(state.QualityBlockedAccountIDs, state.ActiveBackupID)
+	if err := tx.QueryRowContext(ctx, `SELECT schedulable,ai_ops_revision FROM accounts WHERE id=$1 AND deleted_at IS NULL`, state.ActiveBackupID).Scan(&schedulable, &revision); err != nil || schedulable != wantBackupSchedulable || revision != state.BackupRevisions[state.ActiveBackupID] {
 		return false
 	}
 	return true

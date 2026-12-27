@@ -31,6 +31,8 @@ export default {
   searchFailed: 'Account search failed. Check the connection and try again.',
   searchResultCount: 'Found {count} eligible accounts.',
   searchNoEligibleAccounts: 'Accounts matched, but none are eligible for this primary/backup role.',
+  qualityBlocked: 'Quality test failed; activation blocked',
+  qualityBlockedAccounts: 'Quality operations failed and quarantined these accounts; automatic dispatch will not re-enable them: {accounts}',
   searchTruncated: 'More than 200 accounts matched. Add more of the name or full ID to narrow the results.',
   moveUp: 'Move up',
   moveDown: 'Move down',
@@ -77,7 +79,10 @@ export default {
     unsupported_topology: 'Unsupported topology',
     recovered: 'Primary restored',
     execution_disabled: 'Execution disabled',
-    configuration_conflict: 'Policy conflict'
+    configuration_conflict: 'Policy conflict',
+    quality_blocked_primary: 'Preferred account quarantined by quality operations',
+    quality_blocked_backup: 'Backup quarantined by quality operations',
+    quality_blocked_backup_exhausted: 'Quality quarantine blocks all backup accounts'
   },
   events: {
     policy_enabled: 'Policy enabled',
@@ -87,6 +92,7 @@ export default {
     probe: 'Recovery probe',
     restored: 'Switched back to primary',
     ownership_conflict: 'External ownership conflict',
-    restore_conflict: 'Restore conflict'
+    restore_conflict: 'Restore conflict',
+    quality_blocked: 'Quality quarantine'
   }
 }

@@ -42,6 +42,7 @@ type AIOpsCandidate struct {
 	ModelSupported bool     `json:"model_supported"`
 	ConfigEligible bool     `json:"config_eligible"`
 	BackupEligible bool     `json:"backup_eligible"`
+	QualityBlocked bool     `json:"quality_blocked"`
 	Reasons        []string `json:"reasons"`
 	GroupIDs       []int64  `json:"group_ids"`
 }
