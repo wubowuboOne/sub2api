@@ -783,13 +783,18 @@ func setAutoDispatchSchedulable(ctx context.Context, tx *sql.Tx, accountID, expe
 		// Lock the account before checking the quality lease. Quality actions lock
 		// this same row before persisting their state, so an enable cannot pass a
 		// stale snapshot and race past a newly committed quarantine.
-		var revision int64
-		err := tx.QueryRowContext(ctx, `SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE`, accountID, expected).Scan(&revision)
+		// A provider hold blocks traffic even when schedulable is true. Check it
+		// under the same row lock before switching away from a working account.
+		var providerHeld bool
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(extra->'provider_hold' <> 'null'::jsonb,false) FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE`, accountID, expected).Scan(&providerHeld)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, service.ErrAIOpsConflict
 		}
 		if err != nil {
 			return 0, err
+		}
+		if providerHeld {
+			return 0, service.ErrAIOpsConflict
 		}
 		var blocked bool
 		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')`, accountID).Scan(&blocked); err != nil {

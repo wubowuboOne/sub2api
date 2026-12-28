@@ -84,9 +84,9 @@ func TestSetAutoDispatchSchedulableBlocksQualityQuarantinedAccount(t *testing.T)
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(context.Background(), nil)
 	require.NoError(t, err)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(extra->'provider_hold' <> 'null'::jsonb,false) FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
 		WithArgs(int64(12), int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"ai_ops_revision"}).AddRow(int64(7)))
+		WillReturnRows(sqlmock.NewRows([]string{"provider_held"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')")).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -95,6 +95,48 @@ func TestSetAutoDispatchSchedulableBlocksQualityQuarantinedAccount(t *testing.T)
 	mock.ExpectRollback()
 	require.NoError(t, tx.Rollback())
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestAutoDispatchKeepsCurrentAccountWhenReplacementProviderHeld(t *testing.T) {
+	for _, restore := range []bool{false, true} {
+		name, target := "rotate", int64(13)
+		if restore {
+			name, target = "restore", 11
+		}
+		t.Run(name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			ctx := context.Background()
+			mock.ExpectBegin()
+			tx, err := db.BeginTx(ctx, nil)
+			require.NoError(t, err)
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(extra->'provider_hold' <> 'null'::jsonb,false) FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
+				WithArgs(target, int64(7)).
+				WillReturnRows(sqlmock.NewRows([]string{"provider_held"}).AddRow(true))
+			now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+			p := service.AIOpsAutoDispatchPolicy{
+				Primary: service.AIOpsAutoDispatchAccount{AccountID: 11, Revision: 7},
+				Backups: []service.AIOpsAutoDispatchAccount{{AccountID: 12}, {AccountID: 13, Revision: 7}},
+			}
+			state := service.AIOpsAutoDispatchState{Status: "failover_active", ActiveBackupID: 12, PrimaryRevision: 7, BackupRevisions: map[int64]int64{12: 8}, FailoverAt: &now}
+			var changed []int64
+			if restore {
+				changed, err = restoreAutoDispatch(ctx, tx, p, &state, now, "primary_recovered")
+				require.NoError(t, err)
+				require.Equal(t, "manual_intervention", state.Status)
+			} else {
+				changed, err = rotateAutoDispatchBackup(ctx, tx, p, &state, now)
+				require.ErrorIs(t, err, service.ErrAIOpsConflict)
+			}
+			require.Empty(t, changed)
+			require.Equal(t, int64(12), state.ActiveBackupID)
+			require.NotNil(t, state.FailoverAt)
+			mock.ExpectRollback()
+			require.NoError(t, tx.Rollback())
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 func TestAutoDispatchDisableTransfersSchedulingOwnershipFromQuality(t *testing.T) {
@@ -124,9 +166,9 @@ func TestRestoreAutoDispatchKeepsBackupWhenPrimaryIsQualityBlocked(t *testing.T)
 	mock.ExpectBegin()
 	tx, err := db.BeginTx(context.Background(), nil)
 	require.NoError(t, err)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT ai_ops_revision FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(extra->'provider_hold' <> 'null'::jsonb,false) FROM accounts WHERE id=$1 AND ai_ops_revision=$2 AND status='active' AND deleted_at IS NULL FOR UPDATE")).
 		WithArgs(int64(11), int64(4)).
-		WillReturnRows(sqlmock.NewRows([]string{"ai_ops_revision"}).AddRow(int64(4)))
+		WillReturnRows(sqlmock.NewRows([]string{"provider_held"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM account_quality_states s JOIN scheduled_test_plans p ON p.id=s.plan_id WHERE p.account_id=$1 AND s.state->>'action'='disable_scheduling')")).
 		WithArgs(int64(11)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
