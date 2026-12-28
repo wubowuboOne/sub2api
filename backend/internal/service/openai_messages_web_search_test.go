@@ -96,7 +96,7 @@ func TestOpenAIMessagesWebSearchProtocolsAndPromptPreservation(t *testing.T) {
 					require.True(t, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Exists())
 				} else {
 					require.Equal(t, chatgptCodexURL, upstream.lastReq.URL.String())
-					require.False(t, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Exists())
+					require.Equal(t, int64(1024), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
 					require.True(t, gjson.GetBytes(upstream.lastBody, "instructions").Exists())
 				}
 				require.Len(t, upstream.requests, 1)

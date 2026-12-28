@@ -84,6 +84,9 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletionsWithModel(
 	startTime time.Time,
 	compactFallback string,
 ) (*OpenAIForwardResult, error) {
+	if diagnosticRequestedReasoningEffortFromContext(ctx) == nil {
+		ctx = WithRawRequestedReasoningEffort(ctx, body)
+	}
 
 	compactSource := body
 	body, _ = apicompat.ApplyCodexLegacyContext(ctx, body)
@@ -199,6 +202,20 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletionsWithModel(
 	chatBody, err := json.Marshal(chatReq)
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions fallback request: %w", err)
+	}
+	if IsCNProvider(account.Platform) {
+		if normalized, changed := NormalizeGLMOpenAIReasoningEffort(chatBody, upstreamModel); changed {
+			chatBody = normalized
+		}
+		capped, _, policyErr := applyFinalOpenAIReasoningEffortCeiling(ctx, account, chatBody, upstreamModel)
+		if policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+				writeOpenAIResponsesFallbackError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+			}
+			return nil, policyErr
+		}
+		chatBody = capped
 	}
 	chatBody, err = s.applyOpenAIFastPolicyToBody(ctx, account, upstreamModel, chatBody)
 	if err != nil {
@@ -391,6 +408,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 		ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
+		ImageCountUnmeasured:          true,
 	}, nil
 }
 
@@ -484,6 +502,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			ClientDisconnect:              output.disconnected,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
+			ImageCountUnmeasured:          true,
 		}, streamErr
 	}
 	if toolTextDecoder != nil {
@@ -513,6 +532,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 			ClientDisconnect:              output.disconnected,
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  scan.FirstTokenMs,
+			ImageCountUnmeasured:          true,
 		}, fmt.Errorf("invalid tool call arguments from upstream: %w", err)
 	}
 
@@ -555,6 +575,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 		ClientDisconnect:              output.disconnected,
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  scan.FirstTokenMs,
+		ImageCountUnmeasured:          true,
 	}, nil
 }
 

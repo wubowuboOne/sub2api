@@ -58,7 +58,7 @@ func TestForwardAsChatCompletions_GenerationControlsCompatibility(t *testing.T) 
 				callID := "call_fixture"
 				if oauth {
 					// Preserve the Codex transform's existing unsupported-field policy.
-					require.False(t, gjson.GetBytes(upstream.lastBody, "max_output_tokens").Exists())
+					require.Equal(t, int64(256), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())
 					callID = "fc_fixture"
 				} else {
 					require.Equal(t, int64(256), gjson.GetBytes(upstream.lastBody, "max_output_tokens").Int())

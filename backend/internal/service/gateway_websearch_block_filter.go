@@ -90,9 +90,7 @@ func filterWebSearchHistoryBlocks(body []byte, mappedModel string, preserveRespo
 	}
 
 	var messages []any
-	decoder := json.NewDecoder(bytes.NewReader(sliceRawFromBody(body, msgsRes)))
-	decoder.UseNumber()
-	if err := decoder.Decode(&messages); err != nil {
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
 		return body
 	}
 

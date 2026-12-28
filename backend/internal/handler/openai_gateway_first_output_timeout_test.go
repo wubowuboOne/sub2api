@@ -31,9 +31,9 @@ func TestOpenAIFirstOutputFailoverStopsAfterOneAccountSwitch(t *testing.T) {
 	failoverErr := &service.UpstreamFailoverError{SafeToFailoverAfterWrite: true}
 	count := 0
 
-	require.False(t, openAIFirstOutputFailoverExhausted(failoverErr, &count))
+	require.False(t, openAIFirstOutputFailoverExhausted(nil, failoverErr, &count))
 	require.Equal(t, 1, count)
-	require.True(t, openAIFirstOutputFailoverExhausted(failoverErr, &count))
+	require.True(t, openAIFirstOutputFailoverExhausted(nil, failoverErr, &count))
 	require.Equal(t, 1, count)
 }
 
@@ -41,7 +41,7 @@ func TestOpenAIConfiguredSizeFailureUsesAccountBudget(t *testing.T) {
 	f := &service.UpstreamFailoverError{StatusCode: 502, SafeToFailoverAfterWrite: true, RetryableOnSameAccount: true, ConfiguredStreamRetry: true}
 	count := 0
 	for range 11 {
-		require.False(t, openAIFirstOutputFailoverExhausted(f, &count))
+		require.False(t, openAIFirstOutputFailoverExhausted(nil, f, &count))
 	}
 	require.Zero(t, count)
 }
@@ -54,8 +54,8 @@ func TestOpenAISizeBudgetPreservesOtherRecoveryLimits(t *testing.T) {
 		{StatusCode: 502, SafeToFailoverAfterWrite: true, ConfiguredStreamRetry: true},
 	} {
 		count := 0
-		require.False(t, openAIFirstOutputFailoverExhausted(f, &count))
-		require.True(t, openAIFirstOutputFailoverExhausted(f, &count))
+		require.False(t, openAIFirstOutputFailoverExhausted(nil, f, &count))
+		require.True(t, openAIFirstOutputFailoverExhausted(nil, f, &count))
 	}
 }
 

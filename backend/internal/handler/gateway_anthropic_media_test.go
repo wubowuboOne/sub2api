@@ -120,13 +120,16 @@ func TestGatewayAnthropicMediaHandlers(t *testing.T) {
 						require.Equal(t, http.StatusOK, recorder.Code)
 						require.Len(t, upstream.bodies, 1)
 						blocks := gjson.GetBytes(upstream.bodies[0], "messages.0.content").Array()
-						if tc.blockType == "" {
-							require.Len(t, blocks, 1) // preserve the legacy URL omission
+						if field == "file" && tc.sourceType == "url" {
+							require.Len(t, blocks, 1)
 						} else {
 							require.Len(t, blocks, 2)
 							require.Equal(t, tc.blockType, blocks[1].Get("type").String())
 							require.Equal(t, tc.sourceType, blocks[1].Get("source.type").String())
-							if tc.sourceType == "text" {
+							switch tc.sourceType {
+							case "url":
+								require.Equal(t, tc.uri, blocks[1].Get("source.url").String())
+							case "text":
 								require.Equal(t, "synthetic", blocks[1].Get("source.data").String())
 							}
 						}
