@@ -136,6 +136,7 @@ func TestForwardedReasoningEffortFromConfigurationUpdates(t *testing.T) {
 		{"gpt63 persistent records persistent", astra, `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, "persistent"},
 		{"persistent superseded by low", astra, `[{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"low"}}]`, "low"},
 		{"non-gpt63 ignores unrecognized disabled update", "gpt-6.2-astra", `[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, "low"},
+		{"non-gpt63 keeps previous effort before disabled", "gpt-6.2-astra", `[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]`, "high"},
 		{"ignore nested update", astra, `[{"role":"user","content":[{"type":"configuration_update","reasoning":{"effort":"max"}}]}]`, "low"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,6 +147,7 @@ func TestForwardedReasoningEffortFromConfigurationUpdates(t *testing.T) {
 				extractOpenAIReasoningEffortFromView(newOpenAIRequestView(body), tc.model),
 				extractOpenAIReasoningEffortFromBody(body, tc.model),
 				extractOpenAIReasoningEffort(parsed, tc.model),
+				ExtractResponsesReasoningEffortFromBody(body, tc.model),
 			} {
 				if tc.want == "" {
 					require.Nil(t, got)
@@ -176,6 +178,9 @@ func TestForwardedReasoningEffortFromConfigurationUpdates(t *testing.T) {
 			require.Equal(t, "persistent", *got, bodyStr)
 		}
 	}
+	legacyDisabled := []byte(`{"model":"gpt-6.2-astra","reasoning_effort":" Disabled "}`)
+	require.Nil(t, extractCCReasoningEffortFromBody(legacyDisabled))
+	require.Nil(t, ExtractResponsesReasoningEffortFromBody(legacyDisabled))
 	ccPersistent := extractCCReasoningEffortFromBody([]byte(`{"model":"gpt-6.3-astra","reasoning_effort":"disabled"}`), astra)
 	require.NotNil(t, ccPersistent)
 	require.Equal(t, "persistent", *ccPersistent)

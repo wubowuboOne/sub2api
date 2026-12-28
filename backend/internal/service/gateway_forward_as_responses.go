@@ -403,7 +403,7 @@ func ExtractResponsesReasoningEffortFromBody(body []byte, modelCandidates ...str
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	if _, inputEffort := latestResponsesInputEffort(body, recognizedResponsesEffort(model)); inputEffort != "" {
+	if _, inputEffort := latestResponsesInputEffort(body, recognizedResponsesUsageEffort(model)); inputEffort != "" {
 		normalized := normalizeOpenAIUsageReasoningEffort(inputEffort, model)
 		if normalized == "" {
 			return nil

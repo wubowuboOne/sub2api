@@ -2406,10 +2406,8 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 
 const responsesConfigurationUpdate = "configuration_update"
 
-// The policy and forwarded usage must select the same turn. A trailing unknown
-// update cannot hide a recognized effort. Requested usage keeps the raw choice.
-// A group can map disabled, but it is not a metered effort. An unknown
-// update must not hide the previous valid level on non-persistent models.
+// An unmetered update must not hide the previous valid level. The group
+// policy may still map disabled even when it is not a usage label.
 func recognizedResponsesUsageEffort(model string) func(string) bool {
 	return func(effort string) bool {
 		if strings.EqualFold(strings.TrimSpace(effort), "disabled") {
@@ -3665,8 +3663,11 @@ func latestResponsesInputEffortFromMap(reqBody map[string]any, accept func(strin
 }
 
 func normalizeOpenAIUsageReasoningEffort(raw, model string) string {
-	if isGPT63PersistentEffort(model, raw) {
-		return ReasoningEffortPersistent
+	if strings.EqualFold(strings.TrimSpace(raw), "disabled") {
+		if isGPT63PersistentEffort(model, raw) {
+			return ReasoningEffortPersistent
+		}
+		return ""
 	}
 	return normalizeOpenAIReasoningEffortForModel(raw, model)
 }
