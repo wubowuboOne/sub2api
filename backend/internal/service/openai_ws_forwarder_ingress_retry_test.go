@@ -303,6 +303,10 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_TurnRetryForcesF
 	require.NotNil(t, lastAcquire)
 	require.Equal(t, openAIAccountProxyURL(account), lastAcquire.ProxyURL)
 	staleConnB := newOpenAIWSConn(pool.nextConnID(account.ID), account.ID, staleB, nil)
+	// Match the real connection setup: either idle socket must pass admission
+	// before the intended EOF can exercise the fresh-connection retry.
+	require.NotNil(t, lastAcquire.BindHandshake)
+	staleConnB.turnBinding = lastAcquire.BindHandshake(lastAcquire.Headers)
 	staleConnB.handshakeCompatibility = openAIWSAcquireCompatibility(*lastAcquire)
 	staleConnB.routingAffinity = normalizeOpenAIWSRoutingAffinity(lastAcquire.Headers)
 	ap.mu.Lock()
