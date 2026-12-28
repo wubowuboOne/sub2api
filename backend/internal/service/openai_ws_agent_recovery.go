@@ -300,12 +300,13 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 	}
 	ctx := r.service.WithOpenAIAgentMessageRecovery(r.ctx, r.c, source, r.session, model)
 	previousRequest := r.request
+	sourceChanged := false
 	if r.protected != nil {
 		if r.protected.nativeAccountID != account.ID {
 			return openAIAgentRecoveryRefusal(ctx, "route_identity")
 		}
 		if openAIAgentRecoveryInputDigest(source) != r.protectedSource || openAI409ControlsDigest(source) != r.protectedControls {
-			return openAIAgentRecoveryRefusal(ctx, "input_integrity")
+			sourceChanged = true
 		}
 		// Keep fresh authoritative lookup/fences; the trusted input remains
 		// the immutable pre-builder snapshot, never the final source/payload.
@@ -458,6 +459,13 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 			return &openAIWSOwnerRouteError{cause: r.request.refusal("owner_unavailable", "ws_continuation", "previous_response_owner_mismatch")}
 		}
 	}
+	if sourceChanged {
+		r.preventReplay()
+		if previous != "" || projected || r.readable != nil {
+			return openAIAgentRecoveryRefusal(ctx, "input_integrity")
+		}
+		return ctx.Err()
+	}
 	copyReq := req.Clone(ctx)
 	copyURL := *req.URL
 	copyURL.Fragment = "agent-recovery-" + mode
@@ -470,6 +478,13 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 	finish, err := r.service.prepareOpenAIAgentRecoveryAttempt(ctx, account, copyReq)
 	if err != nil {
 		return err
+	}
+	if r.request.delivery == nil {
+		// A compatibility-only turn is not a new history or tool grant.
+		if openAIAgentRecoveryBound(ctx) || len(r.request.items) != 0 {
+			r.preventReplay()
+		}
+		return nil
 	}
 	r.finish = finish
 	if mode == "http_bridge" {

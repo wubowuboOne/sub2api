@@ -56,8 +56,7 @@ func TestOpenAIConfiguredRetryLargeOutput(t *testing.T) {
 				if !success {
 					var failover *UpstreamFailoverError
 					require.Error(t, err)
-					require.ErrorAs(t, err, &failover)
-					require.True(t, failover.RetryAfterOutput)
+					require.NotErrorAs(t, err, &failover, "visible output must not trigger a replay")
 					require.Contains(t, rec.Body.String(), payload, "a retry cannot withdraw previously delivered output")
 					return
 				}

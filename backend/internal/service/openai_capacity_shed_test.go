@@ -164,17 +164,8 @@ data: ` + payload + `
 					wantKind := "failover"
 					if outputStarted {
 						require.Contains(t, rec.Body.String(), "partial")
-						if retryStatus == http.StatusBadGateway {
-							require.ErrorAs(t, err, &failoverErr)
-							require.True(t, failoverErr.RetryAfterOutput)
-							require.True(t, failoverErr.RetryableOnSameAccount)
-							require.False(t, failoverErr.ShouldRetryNextAccount())
-							require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-							require.NotContains(t, rec.Body.String(), "response.failed")
-						} else {
-							require.NotErrorAs(t, err, &failoverErr, "unconfigured statuses must retain the existing error boundary")
-							wantKind = openAIStreamFailedAfterOutputKind
-						}
+						require.NotErrorAs(t, err, &failoverErr, "visible output must not trigger a replay")
+						wantKind = openAIStreamFailedAfterOutputKind
 					} else {
 						require.ErrorAs(t, err, &failoverErr)
 						require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
@@ -196,7 +187,7 @@ data: ` + payload + `
 					require.Equal(t, wantKind, upstream[0].Kind)
 					require.Equal(t, http.StatusBadGateway, upstream[0].UpstreamStatusCode)
 					require.Equal(t, account.ID, upstream[0].AccountID)
-					require.False(t, logSink.ContainsMessage("openai.same_account_retry_suppressed"))
+					require.Equal(t, outputStarted && retryStatus == http.StatusBadGateway, logSink.ContainsMessage("openai.same_account_retry_suppressed"))
 				})
 			}
 		}

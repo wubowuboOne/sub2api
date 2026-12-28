@@ -76,21 +76,28 @@ func TestPoolCapacityExplicitQuotaOutranksCapacityWording(t *testing.T) {
 		}},
 		{"persisted-relay-quota", `{"error":{"type":"api_error","code":"model_capacity_exhausted","message":"Selected model is at capacity"}}`, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := &errorPolicyRepoStub{}
-			svc := &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
-			account := newTempUnschedScopeAccount("model", map[string]any{
-				"error_code": float64(429), "keywords": []any{"capacity"}, "duration_minutes": float64(30),
+		for _, pool := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pool=%t", tc.name, pool), func(t *testing.T) {
+				repo := &errorPolicyRepoStub{}
+				svc := &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, &config.Config{}, nil, nil)}
+				account := newTempUnschedScopeAccount("model", map[string]any{
+					"error_code": float64(429), "keywords": []any{"capacity"}, "duration_minutes": float64(30),
+				})
+				account.Credentials["pool_mode"] = pool
+				failure := svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, account,
+					&http.Response{StatusCode: 429, Header: tc.headers}, []byte(tc.body), "Selected model is at capacity", "gpt-6.1-sol")
+				require.NotNil(t, failure)
+				require.False(t, failure.RequestScopedTransient)
+				if pool {
+					require.Empty(t, repo.modelRateLimitCalls, "a member quota cannot set a pool-wide model cooldown")
+					require.Equal(t, tc.name != "quota-code", failure.RetryableOnSameAccount)
+					return
+				}
+				require.False(t, failure.RetryableOnSameAccount, "explicit quota rule must stop retrying this account")
+				require.Len(t, repo.modelRateLimitCalls, 1)
+				require.Equal(t, "gpt-6.1-sol", repo.modelRateLimitCalls[0].scope)
 			})
-			account.Credentials["pool_mode"] = true
-			failure := svc.failoverOpenAIUpstreamHTTPError(context.Background(), nil, account,
-				&http.Response{StatusCode: 429, Header: tc.headers}, []byte(tc.body), "Selected model is at capacity", "gpt-6.1-sol")
-			require.NotNil(t, failure)
-			require.False(t, failure.RequestScopedTransient)
-			require.False(t, failure.RetryableOnSameAccount, "explicit quota rule must stop retrying this account")
-			require.Len(t, repo.modelRateLimitCalls, 1)
-			require.Equal(t, "gpt-6.1-sol", repo.modelRateLimitCalls[0].scope)
-		})
+		}
 	}
 }
 

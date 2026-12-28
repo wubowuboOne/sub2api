@@ -40,9 +40,8 @@ func TestOpenAIUpstreamTimeoutConfiguredRetry(t *testing.T) {
 				var failover *UpstreamFailoverError
 				if prelude == "text" {
 					require.Error(t, err)
-					require.ErrorAs(t, err, &failover)
-					require.True(t, failover.RetryAfterOutput)
-					require.Contains(t, rec.Body.String(), map[string]string{"reasoning": "private reasoning", "tool": "lookup", "text": "private answer"}[prelude])
+					require.NotErrorAs(t, err, &failover, "visible output must not trigger a replay")
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "private answer"))
 					return
 				}
 				require.ErrorAs(t, err, &failover)

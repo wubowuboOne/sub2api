@@ -497,7 +497,7 @@ func (s *OpenAIGatewayService) admitOpenAITurnWithGroup(
 	if reason := openAIImageRequestRejection(ctx, latest, outboundModel); reason != "" {
 		return nil, denyOpenAITurn(reason)
 	}
-	if s.getOpenAIAccountModelTransientState().isBlocked(latest.ID, openAIAccountModelTransientModel(outboundModel), time.Now()) {
+	if s.modelBackoffFor(latest).isBlocked(latest.ID, openAIAccountModelTransientModel(outboundModel), time.Now()) {
 		return nil, denyOpenAITurn("model_runtime_blocked")
 	}
 	if latest.IsOpenAI() && (latest.isRateLimitActiveForKey(outboundModel) ||

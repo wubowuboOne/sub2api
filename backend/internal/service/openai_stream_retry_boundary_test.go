@@ -246,11 +246,10 @@ func TestOpenAIConfiguredStreamRetryReleasesProgressAtFirstAnswer(t *testing.T) 
 					err := runConfiguredRetryStream(&OpenAIGatewayService{cfg: &config.Config{}}, c, resp, newConfiguredStreamRetryAccount(), path)
 					var failover *UpstreamFailoverError
 					require.Error(t, err)
-					require.ErrorAs(t, err, &failover)
-					require.True(t, failover.RetryAfterOutput)
+					require.NotErrorAs(t, err, &failover, "visible answer output must not trigger a replay")
 					require.True(t, <-checks, "progress alone must stay private")
 					require.True(t, <-checks, "the first answer must flush before the terminal arrives")
-					require.Contains(t, rec.Body.String(), "private answer")
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "private answer"))
 				})
 			})
 		}

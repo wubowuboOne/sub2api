@@ -385,12 +385,27 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	return s.handleUpstreamErrorAfterStreakReset(ctx, account, statusCode, headers, responseBody, requestedModel...)
 }
 
+// An ordinary upstream error must not suspend a pooled route. Only an
+// opted-in failover request with a definitive relay-key rejection qualifies.
+func (s *RateLimitService) pauseUnusablePoolRelay(ctx context.Context, account *Account, statusCode int, responseBody []byte) bool {
+	if s == nil || s.accountRepo == nil || account == nil || !account.IsPoolMode() || account.IsCustomErrorCodesEnabled() ||
+		RequestFailoverFromContext(ctx) == nil || !isRelayAccountUnusable(statusCode, responseBody) {
+		return false
+	}
+	until := time.Now().Add(relayAccountUnusableCooldown)
+	s.notifyAccountSchedulingBlocked(account, until, relayAccountUnusableReason)
+	if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, relayAccountUnusableReason); err != nil {
+		slog.Warn("relay_account_pause_failed", "account_id", account.ID, "error", err)
+	}
+	return true
+}
+
 // handleUpstreamErrorAfterStreakReset keeps account policy handling shared with
 // the OpenAI gateway, which resets the streak before its early-return policies.
 func (s *RateLimitService) handleUpstreamErrorAfterStreakReset(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, requestedModel ...string) (shouldDisable bool) {
 	if account != nil && account.IsPoolMode() {
 		s.observeAccountOps(ctx, account, statusCode, headers, responseBody)
-		return false
+		return s.pauseUnusablePoolRelay(ctx, account, statusCode, responseBody)
 	}
 	if isOpenAIWrappedConcurrency401(account, statusCode, responseBody) {
 		return false
@@ -460,16 +475,6 @@ func (s *RateLimitService) handleUpstreamErrorAfterStreakReset(ctx context.Conte
 			}
 			slog.Info("pool_mode_temp_unsched_pending", "account_id", account.ID, "status_code", statusCode)
 			return false
-		}
-		// Only opted-in requests use the relay-key heuristic. A relay may
-		// forward an error from one of its own accounts.
-		if RequestFailoverFromContext(ctx) != nil && isRelayAccountUnusable(statusCode, responseBody) {
-			until := time.Now().Add(relayAccountUnusableCooldown)
-			s.notifyAccountSchedulingBlocked(account, until, relayAccountUnusableReason)
-			if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, relayAccountUnusableReason); err != nil {
-				slog.Warn("relay_account_pause_failed", "account_id", account.ID, "error", err)
-			}
-			return true
 		}
 		slog.Info("pool_mode_error_skipped", "account_id", account.ID, "status_code", statusCode)
 		return false

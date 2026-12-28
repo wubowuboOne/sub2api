@@ -459,6 +459,32 @@ func (s *OpenAIGatewayService) checkOpenAIAgentRecoveryDispatch(ctx context.Cont
 // It captures the exact admitted route; success publication never re-reads a
 // possibly changed account or reconstructs a task from an envelope.
 func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Context, account *Account, req *http.Request) (func(bool), error) {
+	finish, err := s.prepareCheckedAgentRecovery(ctx, account, req)
+	// A lookup or GetBody may have raced cancellation. Even a successful
+	// reservation must be revoked before the caller can start the send.
+	if canceled := ctx.Err(); canceled != nil {
+		finish(false)
+		return func(bool) {}, canceled
+	}
+	if err == nil {
+		return finish, nil
+	}
+	// Only a fresh client request can proceed without learning from a
+	// changed wire. Never extend that exception to a gateway-generated
+	// replay, provider pointer, owner/store failure or delivery conflict.
+	r := openAIAgentRecoveryFromContext(ctx)
+	var mismatch *OpenAIAgentRecoveryError
+	if r != nil && !r.omitted400History && !r.omittedHistory && r.omittedSource == nil &&
+		r.previousResponseID == "" && openAIAgentPinnedRetryFromContext(ctx) == nil &&
+		(!r.nativeReplayPrepared || (account != nil && r.nativeAccountID == account.ID)) &&
+		errors.As(err, &mismatch) && mismatch.Reason == "wire_changed" {
+		logger.FromContext(ctx).Info("openai.agent_recovery_skipped", zap.String("reason", mismatch.Reason))
+		return finish, nil
+	}
+	return finish, err
+}
+
+func (s *OpenAIGatewayService) prepareCheckedAgentRecovery(ctx context.Context, account *Account, req *http.Request) (func(bool), error) {
 	noop := func(bool) {}
 	if ctx.Err() != nil {
 		return noop, ctx.Err()
@@ -507,7 +533,7 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentRecoveryAttempt(ctx context.Con
 		}
 		return noop, nil
 	}
-	if req.GetBody == nil {
+	if req == nil || req.URL == nil || req.GetBody == nil {
 		if !request.preservesHistory() && len(request.items) == 0 && request.owner == nil && request.previousResponseID == "" {
 			return noop, nil
 		}

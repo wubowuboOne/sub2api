@@ -714,6 +714,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					recovery.mu.Lock()
 					anchor := recovery.completedBridge
 					initial := openAIAgentRecoveryFromContext(recovery.ctx)
+					if initial == nil {
+						recovery.mu.Unlock()
+						return nil, openAIAgentRecoveryError("owner_unavailable")
+					}
 					model := initial.model
 					if forward, ok := openAIForwardModelFromContext(c.Request.Context()); ok && forward.model != "" {
 						model = forward.model

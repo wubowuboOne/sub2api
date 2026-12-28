@@ -790,6 +790,22 @@ func TestPoolModePausesAKeyTheRelayRejects(t *testing.T) {
 		require.WithinDuration(t, time.Now().Add(relayAccountUnusableCooldown), repo.until, time.Second)
 	}
 
+	// The OpenAI fast path must agree with the shared handler and never
+	// pause an entire pool for a per-request error or without explicit opt-in.
+	for _, tc := range []struct {
+		settings string
+		status   int
+		want     bool
+	}{{enabled, 402, true}, {enabled, 502, false}, {"", 402, false}} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", nil)
+		startRequestFailover(c, &SettingService{settingRepo: &failoverSettingRepoStub{value: tc.settings}}, RequestFailoverOptions{})
+		repo := &unusableRelayRepo{}
+		svc := &OpenAIGatewayService{rateLimitService: NewRateLimitService(repo, nil, nil, nil, nil)}
+		require.Equal(t, tc.want, svc.handleOpenAIAccountUpstreamError(c.Request.Context(), account, tc.status, http.Header{}, nil))
+		require.Equal(t, tc.want, repo.reason == relayAccountUnusableReason)
+	}
+
 	// The relay's own account failed. The relay can pick another one.
 	repo, stop := handle(enabled, 401, `{"error":{"code":"invalid_api_key","message":"Incorrect API key provided"}}`)
 	require.False(t, stop)

@@ -160,15 +160,16 @@ func TestIssue914LegacyHTTPCompatibility(t *testing.T) {
 	}
 }
 
-func TestIssue914DefaultStillRejectsFrozenMutation(t *testing.T) {
+func TestIssue914DefaultForwardsFrozenMutation(t *testing.T) {
 	u := &issue805Oracle{}
 	h, _ := issue914HTTPNode(t, u, false, issue715Accounts()[:1])
 	answer := issue758Request(t, h, issue914Body(t, "metadata", true))
-	require.Equal(t, http.StatusConflict, answer.Code, answer.Body.String())
-	require.Contains(t, answer.Body.String(), "encrypted_agent_recovery_wire_changed")
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	issue758CompletedResponse(t, answer.Body.String(), true)
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	require.Empty(t, u.frames)
+	require.Len(t, u.frames, 1, "the modified request must reach the selected upstream account")
+	require.Contains(t, string(u.frames[0]), "fixture-task-reference-715")
 }
 
 func issue914WSNode(t *testing.T, kind, mode, upstream string, cache service.GatewayCache) *openAIWSPassthroughHandlerHarness {

@@ -17,6 +17,7 @@ describe('smart operations sidebar visibility', () => {
       '/admin/token-guard-v2',
       '/admin/pelican-tests',
       '/admin/ai-ops',
+      '/admin/ai-ops/auto-dispatch',
       '/admin/usage-discount',
       '/admin/load-balancer',
       '/admin/collaboration',

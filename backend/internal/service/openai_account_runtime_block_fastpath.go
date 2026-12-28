@@ -176,12 +176,13 @@ func isOpenAIAccount(account *Account) bool {
 // for scheduling after applying account mapping exactly once.
 func (s *OpenAIGatewayService) handleOpenAIAccountUpstreamError(ctx context.Context, account *Account, statusCode int, headers http.Header, responseBody []byte, canonicalModel ...string) (shouldDisable bool) {
 	// Keep fastpaths consistent with the shared policy: retry/failover for this
-	// request is allowed, but an upstream pool failure cannot suspend its route.
+	// request is allowed; only an opted-in relay-key rejection pauses a route.
 	if account != nil && account.IsPoolMode() {
 		if s != nil {
 			s.rateLimitService.observeAccountOps(ctx, account, statusCode, headers, responseBody)
 			scheduleOllamaCloudUsageActivity(s.deferredService, account)
 			scheduleOpenCodeGoUsageActivity(s.deferredService, account)
+			return s.rateLimitService.pauseUnusablePoolRelay(ctx, account, statusCode, responseBody)
 		}
 		return false
 	}
@@ -577,6 +578,16 @@ func (s *OpenAIGatewayService) getOpenAIAccountModelTransientState() *openAIAcco
 	return s.openaiModelTransient
 }
 
+// Pool routes ignore ordinary per-model cooldowns, including those from
+// before a mode change. Keep ambiguous tool deliveries in a separate,
+// bounded in-memory state; never persist a block against the entire pool.
+func (s *OpenAIGatewayService) modelBackoffFor(account *Account) *openAIAccountModelTransientState {
+	if s != nil && account != nil && account.IsPoolMode() {
+		return &s.openaiPoolDeliveryBackoff
+	}
+	return s.getOpenAIAccountModelTransientState()
+}
+
 func canonicalOpenAIAccountSchedulingModel(account *Account, requestedModel string) string {
 	model := strings.TrimSpace(requestedModel)
 	if account == nil || model == "" {
@@ -623,14 +634,14 @@ func (s *OpenAIGatewayService) clearOpenAIAccountModelTransientState(accountID i
 		return
 	}
 	state.recordSuccess(accountID, model)
+	s.openaiPoolDeliveryBackoff.recordSuccess(accountID, model)
 }
 
 func (s *OpenAIGatewayService) isOpenAIAccountModelRuntimeBlocked(account *Account, requestedModel string) bool {
-	// A cooldown recorded before pool mode was enabled must not block pool work.
-	if s == nil || account == nil || account.IsPoolMode() {
+	if s == nil || account == nil {
 		return false
 	}
-	state := s.getOpenAIAccountModelTransientState()
+	state := s.modelBackoffFor(account)
 	if state == nil {
 		return false
 	}

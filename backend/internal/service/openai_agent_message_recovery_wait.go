@@ -52,7 +52,7 @@ func (s *defaultOpenAIAccountScheduler) checkOpenAIAgentRecoveryCooldown(ctx con
 	// A transient upstream failure can park just this account and mapped model
 	// without setting either of the persisted account-level deadlines.
 	model := canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel)
-	if until := s.service.getOpenAIAccountModelTransientState().blockedUntil(account.ID, model, now); until.After(retryAt) {
+	if until := s.service.modelBackoffFor(account).blockedUntil(account.ID, model, now); until.After(retryAt) {
 		retryAt, reason = until, "owner_overloaded"
 	}
 	pausedWSOwner := !account.Schedulable && req.RequiredTransport == OpenAIUpstreamTransportResponsesWebsocketV2Ingress

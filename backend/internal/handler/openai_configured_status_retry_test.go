@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -212,6 +213,7 @@ data: {"response":{"created_at":1793884529,"error":{"code":"bps_stream_error","m
 		tt := streamRetryBase
 		tt.name, tt.retryCount, tt.secondAccount = streamError.name, streamError.retries, streamError.fallback
 		tt.bufferedOutput = true
+		tt.noReplay = true
 		tt.body += "data: {\"type\":\"response.output_text.delta\",\"delta\":\"failed_attempt_only\"}\n\n"
 		tt.body += fmt.Sprintf("event: error\ndata: {\"type\":\"error\",\"code\":%q,\"message\":%q}\n\n", streamError.code, streamError.message)
 		cases = append(cases, tt)
@@ -277,6 +279,9 @@ data: {"response":{"created_at":1793884529,"error":{"code":"bps_stream_error","m
 		buffered.name, buffered.accountID = "bps_buffered_"+output.name, 59328
 		buffered.retryCount, buffered.secondAccount = 2, true
 		buffered.bufferedOutput = true
+		if output.name == "text" {
+			buffered.noReplay = true
+		}
 		if output.name == "reasoning" {
 			buffered.retryCount = 10
 			buffered.upstreamRequestID = "be4eb311-26d8-4978-8043-b489a3b40373"
@@ -415,7 +420,11 @@ data: {"response":{"created_at":1793884529,"error":{"code":"bps_stream_error","m
 						require.Equal(t, http.StatusBadRequest, rec.Code)
 						require.JSONEq(t, tt.body, rec.Body.String())
 					}
-					require.NotContains(t, rec.Body.String(), "failed_attempt_only")
+					if tt.noReplay && tt.bufferedOutput {
+						require.Equal(t, 1, strings.Count(rec.Body.String(), "failed_attempt_only"), "deliver partial output once and never replay after client output")
+					} else {
+						require.NotContains(t, rec.Body.String(), "failed_attempt_only")
+					}
 					require.NotContains(t, rec.Body.String(), "call_failed")
 
 					upstream.mu.Lock()
@@ -441,7 +450,13 @@ data: {"response":{"created_at":1793884529,"error":{"code":"bps_stream_error","m
 							wantCalls = append(wantCalls, tt.accountID+100000)
 						}
 					}
-					require.Equal(t, wantCalls, calls, "configured retries must honor the submitted-request replay boundary")
+					// Only a non-pool native EOF gets the transport layer's one
+					// reconnect. It belongs to the same logical attempt in ops.
+					physicalCalls := wantCalls
+					if !passthrough && tt.disablePool && errors.Is(tt.transportErr, io.ErrUnexpectedEOF) {
+						physicalCalls = []int64{tt.accountID, tt.accountID}
+					}
+					require.Equal(t, physicalCalls, calls, "configured retries must honor the submitted-request replay boundary")
 					peerReset := tt.transportErr != nil && strings.Contains(tt.transportErr.Error(), "received from peer")
 					if peerReset {
 						assertConfiguredRetryHTTP2Terminal(t, c, rec, queueHeartbeat)
@@ -458,6 +473,9 @@ data: {"response":{"created_at":1793884529,"error":{"code":"bps_stream_error","m
 					require.Len(t, events, len(wantCalls))
 					for i, event := range events {
 						kind := "failover"
+						if tt.noReplay {
+							kind = "stream_failed_after_output"
+						}
 						status := tt.semanticStatus
 						requestID := tt.upstreamRequestID
 						if tt.transportErr != nil {
@@ -516,8 +534,8 @@ func TestOpenAIMessagesConfiguredStatusRetriesSameAccount(t *testing.T) {
 		{name: "queue_heartbeat", retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 3, queueHeartbeat: true},
 		{name: "stream_heartbeat", retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 3, streamHeartbeat: true},
 		{name: "502_not_configured", retries: 10, retryStatus: http.StatusServiceUnavailable, wantCalls: 1},
-		{name: "delivered_real_output_retries", retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 3, realOutput: true},
-		{name: "real_output_retry_disabled", retries: 0, retryStatus: http.StatusBadGateway, wantCalls: 1, realOutput: true},
+		{name: "delivered_real_output_does_not_replay", retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 1, realOutput: true, stopAfterOutput: true},
+		{name: "real_output_retry_disabled", retries: 0, retryStatus: http.StatusBadGateway, wantCalls: 1, realOutput: true, stopAfterOutput: true},
 		{name: "private_reasoning_tool_recovers", retries: 10, retryStatus: http.StatusBadGateway, wantCalls: 3, successAfter: 2, partialPrelude: true},
 		{name: "recovers_after_two", retries: 10, retryStatus: http.StatusBadGateway, wantCalls: 3, successAfter: 2},
 		{name: "opaque_preamble_recovers_after_two", retries: 10, retryStatus: http.StatusBadGateway, wantCalls: 3, successAfter: 2, opaquePrelude: true},
@@ -543,6 +561,7 @@ type messagesRetryCase struct {
 	webSearchPrelude                            bool
 	preferOtherAfterFirst                       bool
 	noReplay                                    bool
+	stopAfterOutput                             bool
 }
 
 type messagesRetryUsageRecorder struct {
@@ -769,7 +788,9 @@ data: {"type":"response.completed","response":{"id":"resp_messages_success","sta
 		h.Messages(c)
 	}
 	deliveredOutput := test.realOutput || (test.partialPrelude && test.retries == 0)
-	if test.partialPrelude && deliveredOutput {
+	if test.stopAfterOutput {
+		require.Equal(t, 1, strings.Count(rec.Body.String(), "partial"), "visible output must be delivered once without replay")
+	} else if test.partialPrelude && deliveredOutput {
 		require.Contains(t, rec.Body.String(), "failed_attempt_only")
 		require.Contains(t, rec.Body.String(), "call_failed")
 	} else {
@@ -812,6 +833,12 @@ data: {"type":"response.completed","response":{"id":"resp_messages_success","sta
 	if test.noReplay {
 		wantKind, wantStatus = "transport_error", 0
 		assertConfiguredRetryHTTP2Terminal(t, c, rec, test.queueHeartbeat || test.streamHeartbeat)
+	} else if test.stopAfterOutput {
+		wantKind = "http_error"
+		if test.responses {
+			wantKind = "stream_failed_after_output"
+		}
+		require.NotContains(t, rec.Body.String(), "recovered answer")
 	} else if test.successAfter > 0 {
 		wantEvents = test.successAfter
 		require.Equal(t, http.StatusOK, rec.Code)
@@ -852,21 +879,14 @@ data: {"type":"response.completed","response":{"id":"resp_messages_success","sta
 	events, ok := value.([]*service.OpsUpstreamErrorEvent)
 	require.True(t, ok)
 	require.Len(t, events, wantEvents)
-	for i, event := range events {
-		eventKind, eventStatus := wantKind, wantStatus
-		if test.afterOutputHTTPStatus > 0 && i > 0 {
-			eventKind, eventStatus = "http_error", test.afterOutputHTTPStatus
-		}
-		require.Equal(t, eventKind, event.Kind)
-		require.Equal(t, eventStatus, event.UpstreamStatusCode)
+	for _, event := range events {
+		require.Equal(t, wantKind, event.Kind)
+		require.Equal(t, wantStatus, event.UpstreamStatusCode)
 		require.Equal(t, accountID, event.AccountID)
 	}
 	if test.afterOutputHTTPStatus > 0 {
-		if test.passthrough {
-			require.Contains(t, rec.Body.String(), "Upstream request failed")
-		} else {
-			require.Contains(t, rec.Body.String(), "rejected parameter")
-		}
+		// The hypothetical second HTTP response must never be requested or appended.
+		require.NotContains(t, rec.Body.String(), "rejected parameter")
 		for _, frame := range strings.Split(rec.Body.String(), "\n\n") {
 			for _, line := range strings.Split(frame, "\n") {
 				if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(line, "event:") {
@@ -880,14 +900,15 @@ data: {"type":"response.completed","response":{"id":"resp_messages_success","sta
 		require.Len(t, usageRepo.rows, 1, "retry attempts must not create separate usage records")
 		require.Equal(t, 1, usageRepo.rows[0].InputTokens)
 		require.Equal(t, 1, usageRepo.rows[0].OutputTokens)
-	} else if test.noReplay && test.streamReadErr != nil {
-		require.Len(t, usageRepo.rows, 1, "a terminal read failure retains one partial usage record")
+	} else if (test.noReplay && test.streamReadErr != nil) || (test.stopAfterOutput && !test.responses) {
+		// Messages and Chat retain a zero-cost record for a partial delivery;
+		// native Responses does not record a failed terminal without usage.
+		require.Len(t, usageRepo.rows, 1, "one partial delivery must not produce duplicate usage records")
 		require.Zero(t, usageRepo.rows[0].InputTokens)
 		require.Zero(t, usageRepo.rows[0].OutputTokens)
 		require.Zero(t, usageRepo.rows[0].ActualCost)
-	} else if deliveredOutput && test.wantCalls == 1 {
-		require.Len(t, usageRepo.rows, 1, "a terminal failure may retain one partial usage record")
-		require.Zero(t, usageRepo.rows[0].ActualCost)
+	} else if test.stopAfterOutput {
+		require.Empty(t, usageRepo.rows, "the failed terminal supplied no billable usage")
 	} else {
 		require.Empty(t, usageRepo.rows, "pre-output retries and exhausted failover must not bill attempts")
 	}
@@ -983,21 +1004,16 @@ func TestOpenAIConfiguredPrivateProgressRetriesSameAccountAndSettlesOnce(t *test
 func TestOpenAIConfiguredStreamRetryAfterOutput(t *testing.T) {
 	for _, path := range []string{"native", "passthrough", "messages", "chat"} {
 		for _, status := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
-			for _, recovered := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%d/recovered=%t", path, status, recovered), func(t *testing.T) {
-					code := "bps_stream_error"
-					if status == http.StatusTooManyRequests {
-						code = "rate_limit_exceeded"
-					}
-					test := messagesRetryCase{name: path, retries: 2, retryStatus: status, wantCalls: 3,
-						failureCode: code, realOutput: true, preferOtherAfterFirst: true, chat: path == "chat",
-						responses: path == "native" || path == "passthrough", passthrough: path == "passthrough"}
-					if recovered {
-						test.successAfter = 2
-					}
-					runMessagesRetryCase(t, test)
-				})
-			}
+			t.Run(fmt.Sprintf("%s/%d", path, status), func(t *testing.T) {
+				code := "bps_stream_error"
+				if status == http.StatusTooManyRequests {
+					code = "rate_limit_exceeded"
+				}
+				test := messagesRetryCase{name: path, retries: 2, retryStatus: status, wantCalls: 1,
+					failureCode: code, realOutput: true, stopAfterOutput: true, chat: path == "chat",
+					responses: path == "native" || path == "passthrough", passthrough: path == "passthrough"}
+				runMessagesRetryCase(t, test)
+			})
 		}
 	}
 }
@@ -1005,8 +1021,8 @@ func TestOpenAIConfiguredStreamRetryAfterOutput(t *testing.T) {
 func TestOpenAIConfiguredStreamRetryAfterOutputHTTPError(t *testing.T) {
 	for _, path := range []string{"native", "passthrough", "messages", "chat"} {
 		t.Run(path, func(t *testing.T) {
-			runMessagesRetryCase(t, messagesRetryCase{name: path, retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 2,
-				realOutput: true, afterOutputHTTPStatus: http.StatusBadRequest,
+			runMessagesRetryCase(t, messagesRetryCase{name: path, retries: 2, retryStatus: http.StatusBadGateway, wantCalls: 1,
+				realOutput: true, stopAfterOutput: true, afterOutputHTTPStatus: http.StatusBadRequest,
 				chat: path == "chat", responses: path == "native" || path == "passthrough", passthrough: path == "passthrough"})
 		})
 	}
@@ -1015,8 +1031,8 @@ func TestOpenAIConfiguredStreamRetryAfterOutputHTTPError(t *testing.T) {
 func TestOpenAIConfiguredStreamRetryAfterOutputTenRetries(t *testing.T) {
 	for _, path := range []string{"native", "passthrough", "messages", "chat"} {
 		t.Run(path, func(t *testing.T) {
-			runMessagesRetryCase(t, messagesRetryCase{name: path, retries: 10, retryStatus: http.StatusBadGateway, wantCalls: 11,
-				realOutput: true, chat: path == "chat", responses: path == "native" || path == "passthrough", passthrough: path == "passthrough"})
+			runMessagesRetryCase(t, messagesRetryCase{name: path, retries: 10, retryStatus: http.StatusBadGateway, wantCalls: 1,
+				realOutput: true, stopAfterOutput: true, chat: path == "chat", responses: path == "native" || path == "passthrough", passthrough: path == "passthrough"})
 		})
 	}
 }
@@ -1054,7 +1070,7 @@ func TestOpenAIUpstreamTimeoutRetriesSameAccount(t *testing.T) {
 		{name: "chat_queue_heartbeat", retries: 2, wantCalls: 3, queueHeartbeat: true},
 		{name: "chat_stream_heartbeat", retries: 2, wantCalls: 3, streamHeartbeat: true},
 		{name: "chat_private_reasoning_retries", retries: 2, wantCalls: 3, partialPrelude: true},
-		{name: "chat_output_already_delivered", wantCalls: 1, realOutput: true},
+		{name: "chat_output_already_delivered", wantCalls: 1, realOutput: true, stopAfterOutput: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			test.chat, test.failureCode, test.retryStatus = true, "upstream_timeout", http.StatusBadGateway

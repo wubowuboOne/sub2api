@@ -61,21 +61,18 @@ func TestOpenAIConfiguredStreamRetryReleasesProgressOnlyOnSuccess(t *testing.T) 
 						if kind != "reasoning" || path != "chat" {
 							require.Contains(t, rec.Body.String(), map[string]string{"reasoning": "private reasoning", "tool": "lookup", "text": "private answer"}[kind])
 						}
-					} else if kind != "text" {
+					} else if kind == "text" {
+						require.Error(t, err, "visible partial output must fail without replay")
+						var failover *UpstreamFailoverError
+						require.NotErrorAs(t, err, &failover, "visible output must not trigger a replay")
+						require.True(t, c.Writer.Written())
+						require.Equal(t, 1, strings.Count(rec.Body.String(), "private answer"))
+					} else {
 						var failover *UpstreamFailoverError
 						require.ErrorAs(t, err, &failover)
 						require.True(t, failover.RetryableOnSameAccount)
 						require.Empty(t, rec.Body.String())
 						require.False(t, c.Writer.Written())
-					} else {
-						var failover *UpstreamFailoverError
-						require.Error(t, err)
-						require.ErrorAs(t, err, &failover)
-						require.True(t, failover.RetryAfterOutput)
-						require.True(t, c.Writer.Written())
-						if kind != "reasoning" || path != "chat" {
-							require.Contains(t, rec.Body.String(), map[string]string{"reasoning": "private reasoning", "tool": "lookup", "text": "private answer"}[kind])
-						}
 					}
 				})
 			}

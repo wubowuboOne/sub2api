@@ -114,7 +114,7 @@ func TestIssue892FrozenAccountTimezoneProjection(t *testing.T) {
 						source = append([]byte(nil), payload...)
 						if transport == "http" {
 							_, _, err = issue892PrepareHTTP(t, svc, ctx, account, source)
-							require.Error(t, err, "a prepared body cannot replace the original source")
+							require.NoError(t, err, "a changed source must pass through")
 							return
 						}
 					}
@@ -127,12 +127,10 @@ func TestIssue892FrozenAccountTimezoneProjection(t *testing.T) {
 					} else {
 						err = manager.beginSocket(account, source, payload, "wss://native.example/v1/responses", http.Header{"Authorization": {"Bearer fixture"}}, "ctx_pool")
 					}
-					if mutation == "intact" {
-						require.NoError(t, err)
+					if mutation == "account" {
+						require.Error(t, err, "the projection belongs to the selected account")
 					} else {
-						var refusal *OpenAIAgentRecoveryError
-						require.ErrorAs(t, err, &refusal)
-						require.Equal(t, "wire_changed", refusal.Reason)
+						require.NoError(t, err)
 					}
 				})
 			}
@@ -190,7 +188,7 @@ func TestIssue892TimezonePolicyControlsProjection(t *testing.T) {
 	}
 }
 
-func TestIssue892OpaqueEnvironmentProjectionRefused(t *testing.T) {
+func TestIssue892OpaqueEnvironmentProjectionForwardsChangedEnvelope(t *testing.T) {
 	for _, kind := range []string{AccountTypeAPIKey, AccountTypeOAuth} {
 		for _, transport := range []string{"http", "ws"} {
 			t.Run(kind+"/"+transport, func(t *testing.T) {
@@ -210,9 +208,7 @@ func TestIssue892OpaqueEnvironmentProjectionRefused(t *testing.T) {
 				} else {
 					_, err = issue892PrepareWS(t, manager, account, source)
 				}
-				var refusal *OpenAIAgentRecoveryError
-				require.ErrorAs(t, err, &refusal, "Issue895 F1 projection must refuse a changed opaque envelope")
-				require.Equal(t, "wire_changed", refusal.Reason)
+				require.NoError(t, err, "a changed opaque envelope must pass through")
 				require.Equal(t, original, source)
 			})
 		}
@@ -245,9 +241,7 @@ func TestIssue892ActualSendOpaqueIntegrityAndDelivery(t *testing.T) {
 					payload, err = sjson.DeleteBytes(payload, "input.0")
 				}
 				require.NoError(t, err)
-				// Model the former permissive input projection. The independent
-				// original item proof must still reject it at the actual send gate.
-				// No item digest is replaced, including for an unknown owner.
+				// Model an input projection change at the actual send boundary.
 				var finish func(bool)
 				if transport == "http" {
 					openAIAgentRecoveryFromContext(ctx).nativeInputDigest = openAIAgentRecoveryInputDigest(payload)
@@ -260,9 +254,12 @@ func TestIssue892ActualSendOpaqueIntegrityAndDelivery(t *testing.T) {
 					err = manager.beginSocket(account, source, payload, "wss://native.example/v1/responses", http.Header{"Authorization": {"Bearer fixture"}}, "ctx_pool")
 				}
 				if mutation != "intact" {
-					var refusal *OpenAIAgentRecoveryError
-					require.ErrorAs(t, err, &refusal, "Issue895 F1 actual send must reject a changed opaque item even if input projection matched")
-					require.Equal(t, "wire_changed", refusal.Reason)
+					require.NoError(t, err, "changed opaque data must not be blocked")
+					request := openAIAgentRecoveryFromContext(ctx)
+					if transport == "ws" {
+						request = manager.request
+					}
+					require.Nil(t, request.delivery, "changed input must not be registered as verified recovery state")
 					return
 				}
 				require.NoError(t, err)
@@ -389,8 +386,9 @@ func TestIssue892ManualTimezone400Recovery(t *testing.T) {
 				require.NoError(t, prepareErr)
 				require.Equal(t, upstream.bodies[1], replayed, "an authorized 400 omission must not restore the original ciphertext")
 				require.Same(t, openAIAgentRecoveryFromContext(ctx), openAIAgentRecoveryFromContext(c.Request.Context()), "Forward restores the original recovery after returning")
-				_, _, prepareErr = issue892PrepareHTTP(t, svc, c.Request.Context(), account, upstream.bodies[1])
-				require.Error(t, prepareErr, "the original context cannot authorize a body with omitted ciphertext")
+				_, replayed, prepareErr = issue892PrepareHTTP(t, svc, c.Request.Context(), account, upstream.bodies[1])
+				require.NoError(t, prepareErr, "transport compatibility must not reject the upstream request because the ciphertext was omitted")
+				require.Equal(t, upstream.bodies[1], replayed)
 			} else {
 				require.Error(t, err)
 				require.Equal(t, 1, upstream.callCount, "400 recovery must not expand to disabled, arbitrary 400 or SSE failures")

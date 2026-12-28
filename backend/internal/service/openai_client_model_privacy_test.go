@@ -317,9 +317,13 @@ func TestOpenAIReasoningErrorPrivacyCompatTerminal(t *testing.T) {
 			require.Error(t, err)
 			if strings.HasSuffix(path, "_buffered") {
 				var failoverErr *UpstreamFailoverError
-				require.ErrorAs(t, err, &failoverErr, "buffered compatibility errors must keep their existing retry decision")
-				require.Contains(t, string(failoverErr.ResponseBody), "private-real-model")
-				require.Empty(t, rec.Body.String(), "a retryable attempt must not write a client response")
+				// Retrying a deterministic reasoning parameter rejection on a new
+				// account cannot fix the request. Never disclose the mapped model.
+				require.NotErrorAs(t, err, &failoverErr)
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.True(t, IsOpsRequestScopedError(c))
+				require.Contains(t, rec.Body.String(), "reasoning effort")
+				require.NotContains(t, rec.Body.String(), "private-real-model")
 				return
 			}
 			require.NotEmpty(t, rec.Body.String())

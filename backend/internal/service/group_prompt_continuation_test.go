@@ -76,10 +76,15 @@ func TestGroupPromptMappedMessagesContinuationKeepsCurrentSystem(t *testing.T) {
 				want := promptConfig.Prompt(model) + "\n\nCLIENT-SYSTEM"
 				require.True(t, slices.Contains(systemTexts, want), "the complete current group and client system must reach the upstream (prompt bytes: %d)", len(promptConfig.Prompt(model)))
 				if turn == 1 {
-					require.Equal(t, "resp_first", gjson.GetBytes(upstream.lastBody, "previous_response_id").String())
+					// The second request has a different group prompt. It must not reuse
+					// a response pointer bound to the old system; replay all visible turns.
+					require.False(t, gjson.GetBytes(upstream.lastBody, "previous_response_id").Exists())
 					require.NotContains(t, systemTexts, "PROMPT-A\n\nCLIENT-SYSTEM")
-					require.Equal(t, int64(2), gjson.GetBytes(upstream.lastBody, "input.#").Int()) // Current group/client system and latest user.
-					require.Equal(t, "second", gjson.GetBytes(upstream.lastBody, "input.1.content.0.text").String())
+					input := gjson.GetBytes(upstream.lastBody, "input").Array()
+					require.Len(t, input, 4)
+					for i, text := range []string{"first", "ok", "second"} {
+						require.Equal(t, text, input[i+1].Get("content.0.text").String())
+					}
 					require.NotContains(t, string(upstream.lastBody), "sub2api-claude-code-todo-guard")
 				}
 			}

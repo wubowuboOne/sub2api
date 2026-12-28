@@ -51,6 +51,25 @@ describe('AIOpsAutoDispatchView pool configuration', () => {
     }))
   })
 
+  it('shows and focuses the new pool form even when automatic writes are disabled', async () => {
+    vi.mocked(aiOpsAutoDispatchAPI.list).mockResolvedValue({
+      items: [], control_enabled: false,
+      error_categories: categories, error_ignore_templates: [{ id: 'none', categories: [] }],
+    })
+    const wrapper = mount(AIOpsAutoDispatchView, { attachTo: document.body })
+    try {
+      await flushPromises()
+      await wrapper.get('[data-testid="dispatch-new-pool"]').trigger('click')
+      const name = wrapper.get('[data-testid="dispatch-pool-name"]')
+      expect(name.isVisible()).toBe(true)
+      expect(document.activeElement).toBe(name.element)
+      expect(wrapper.get('[data-testid="dispatch-enabled"]').attributes('disabled')).toBeDefined()
+      expect(aiOpsAutoDispatchAPI.save).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('searches the backend on input, shows search status, and creates a pool without a model', async () => {
     const wrapper = mount(AIOpsAutoDispatchView, { global: { stubs: { Teleport: true } } })
     await flushPromises()
@@ -140,6 +159,7 @@ describe('AIOpsAutoDispatchView pool configuration', () => {
     })
     const wrapper = mount(AIOpsAutoDispatchView, { global: { stubs: { Teleport: true } } })
     await flushPromises()
+    expect(wrapper.get('[data-testid="dispatch-status"]').isVisible()).toBe(true)
     expect(wrapper.get('[data-testid="dispatch-status"]').text()).toContain('aiOpsAutoDispatch.states.quality_blocked_primary')
     expect(wrapper.get('[data-testid="dispatch-quality-blocked"]').text()).toContain('aiOpsAutoDispatch.qualityBlockedAccounts')
     expect(wrapper.get('[data-testid="dispatch-quality-blocked"]').text()).toContain('#912')

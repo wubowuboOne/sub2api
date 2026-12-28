@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -52,7 +53,9 @@ func classifyUpstreamTransportError(err error) upstreamTransportErrorClass {
 		return upstreamTransportTransient
 	}
 
-	if errors.Is(err, syscall.ECONNREFUSED) ||
+	// Windows connectex reports Winsock errors rather than POSIX errno.
+	const wsaConnRefused = syscall.Errno(10061)
+	if (runtime.GOOS == "windows" && errors.Is(err, wsaConnRefused)) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.EHOSTUNREACH) ||
 		errors.Is(err, syscall.ENETUNREACH) {
 		return upstreamTransportReachability

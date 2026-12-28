@@ -1556,6 +1556,52 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 	}
 }
 
+// An item completed in the event stream survives a thin terminal. An added
+// item alone is not enough: the terminal must confirm the same opaque item.
+// Reasoning reported only in the terminal still counts as an empty answer.
+type openAIStagedOpaqueOutput struct {
+	completed bool
+	pending   map[[2]string]struct{} // item ID and type only, never the ciphertext
+}
+
+func (o *openAIStagedOpaqueOutput) observe(data, eventType string) {
+	if o.completed {
+		return
+	}
+	if eventType == "response.output_item.done" {
+		o.completed = true
+		o.pending = nil
+		return
+	}
+	item := gjson.Get(data, "item")
+	id := item.Get("id")
+	if id.Type != gjson.String || id.String() == "" {
+		return
+	}
+	if o.pending == nil {
+		o.pending = make(map[[2]string]struct{})
+	}
+	// Multiple items can be in flight. Do not keep the event backing string.
+	o.pending[[2]string{strings.Clone(id.String()), strings.Clone(item.Get("type").String())}] = struct{}{}
+}
+
+func (o *openAIStagedOpaqueOutput) confirmed(data []byte) bool {
+	if o.completed || len(o.pending) == 0 {
+		return o.completed
+	}
+	output, _ := openAIResponsesCompletedOutput(data)
+	for _, item := range output.Array() {
+		id := item.Get("id")
+		if _, ok := o.pending[[2]string{id.String(), item.Get("type").String()}]; !ok || id.Type != gjson.String {
+			continue
+		}
+		if content := item.Get("encrypted_content"); content.Type == gjson.String && content.String() != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Opaque items are upstream progress, but remain private until usable output or
 // a successful terminal. Keep timeout and delivery decisions independent.
 func openAIStreamDataIsOpaquePreamble(data, eventType string) bool {
@@ -2764,7 +2810,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 	terminalEventType := ""
 	terminalSuccessful := false
 	semanticOutputSeen := false
-	completedOpaqueOutputSeen := false
+	var stagedOpaque openAIStagedOpaqueOutput
 	budgetProgressPending := false
 	capacityFailoverSuppressedLogged := false
 	failedMessage := ""
@@ -3224,8 +3270,8 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 				firstClientOutputItemType = gjson.GetBytes(dataBytes, "item.type").String()
 			}
 			opaquePreamble := !lineStartsClientOutput && openAIStreamDataIsOpaquePreamble(trimmedData, eventType)
-			if opaquePreamble && eventType == "response.output_item.done" {
-				completedOpaqueOutputSeen = true
+			if opaquePreamble {
+				stagedOpaque.observe(trimmedData, eventType)
 			}
 			if lineStartsUpstreamOutput || opaquePreamble {
 				documentScanner.firstOutputDeadline = time.Time{}
@@ -3242,7 +3288,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 			}
 			// Do not fail over while draining usage for a disconnected client.
 			if (eventType == "response.completed" || eventType == "response.done") &&
-				!clientDisconnected && !sawFailedEvent && !semanticOutputSeen && !completedOpaqueOutputSeen && !clientOutputStarted &&
+				!clientDisconnected && !sawFailedEvent && !semanticOutputSeen && !clientOutputStarted && !stagedOpaque.confirmed(dataBytes) &&
 				openAIResponsesCompletedEventIsEmpty(dataBytes, usage) {
 				return resultWithUsage(), newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)
 			}

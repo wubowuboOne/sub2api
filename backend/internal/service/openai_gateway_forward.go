@@ -1594,9 +1594,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
 	// #8933: the whole request gets at most one extra attempt after an upstream
-	// connection reset that happened before any byte reached the client. The
-	// retry stays on the same account and is invisible to failover accounting.
-	connectionResetRetryUsed := false
+	// connection reset that happened before any byte reached the client.
+	// The pool already owns its retry budget (including an explicit zero).
+	// Retrying here as well doubles the number of submitted requests.
+	allowResetRetry := !account.IsPoolMode()
 	effortAttempt, preparedBody := s.prepareEffortFallback(ctx, account, body)
 	if !bytes.Equal(body, preparedBody) {
 		body = preparedBody
@@ -1677,7 +1678,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		proxyURL := openAIAccountProxyURL(account)
 		var retryProxy *openAIAgentRetryProxy
 		pinnedRetry := openAIAgentPinnedRetryFromContext(ctx)
-		if (account.IsOpenAIApiKey() && openAIAgentRecoveryPreservesHistory(ctx)) || pinnedRetry != nil {
+		if (account.IsOpenAIApiKey() && (openAIAgentRecoveryPreservesHistory(ctx) || OpenAIAgentOwnedToolResultContinuation(ctx))) || pinnedRetry != nil {
 			retryProxy = openAIAgentHTTP502RetryProxy(account, proxyURL)
 		}
 		if pinnedRetry != nil && pinnedRetry.proxy != nil &&
@@ -1766,10 +1767,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// request before the first client byte. The same account is still healthy
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
-			if !connectionResetRetryUsed && !OpenAIAgentRecoveryNoReplay(ctx) && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if allowResetRetry && !OpenAIAgentRecoveryNoReplay(ctx) && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
-				connectionResetRetryUsed = true
+				allowResetRetry = false
 				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying once on the same account after upstream connection reset before any client output (account: %s): %v", account.Name, err)
 				continue
 			}
@@ -1852,6 +1853,17 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, account, resp.StatusCode, respBody)
 			toolDecision := openAIToolResultHTTPDecision(ctx, c, account, resp, respBody, errorBodyComplete, nativeHTTPAttempts)
+			// Only recognized gateway envelopes for explicitly stateless, client-only
+			// inference qualify for a pinned 502 retry. Provider failures, incomplete
+			// responses and explicit route refusals keep the tool delivery decision.
+			if resp.StatusCode == http.StatusBadGateway && errorBodyComplete && !quotaRejected &&
+				(resp.ContentLength <= 0 || resp.ContentLength == int64(len(respBody))) &&
+				(toolDecision == "" || toolDecision == OpenAIToolResultDeliveryUnknown) &&
+				(openAIAgentRecoveryPreservesHistory(ctx) || OpenAIAgentOwnedToolResultContinuation(ctx)) {
+				if retry := s.newOpenAIAgentHTTP502RetryError(ctx, c, account, upstreamReq, resp, respBody, retryProxy); retry != nil {
+					return nil, retry
+				}
+			}
 			// A disabled owner can be replaced before dispatch. Pin configured
 			// tool-result retries to that admitted replacement as well. Do not replay
 			// any tool-result failure once the upstream classified delivery as uncertain.
@@ -1862,9 +1874,6 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected && toolDecision == "" {
 				if retry := s.newOpenAIAgentHTTP429RetryError(ctx, c, account, upstreamReq, resp, respBody); retry != nil {
-					return nil, retry
-				}
-				if retry := s.newOpenAIAgentHTTP502RetryError(ctx, c, account, upstreamReq, resp, respBody, retryProxy); retry != nil {
 					return nil, retry
 				}
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
@@ -2035,10 +2044,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				// the same account; the reset is a transport incident, not an account
 				// failure, so no failover/health bookkeeping is involved.
 				var resetFailoverErr *UpstreamFailoverError
-				if !connectionResetRetryUsed && !OpenAIAgentRecoveryNoReplay(ctx) && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+				if allowResetRetry && !OpenAIAgentRecoveryNoReplay(ctx) && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
-					connectionResetRetryUsed = true
+					allowResetRetry = false
 					if resp.Body != nil {
 						_ = resp.Body.Close()
 					}

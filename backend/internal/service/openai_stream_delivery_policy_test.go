@@ -141,12 +141,8 @@ func TestOpenAIConfiguredStreamRetryReplaysLateFailure(t *testing.T) {
 					err := runConfiguredRetryStream(&OpenAIGatewayService{cfg: &config.Config{}}, c, resp, account, streamPath)
 					var failover *UpstreamFailoverError
 					require.Error(t, err)
-					require.ErrorAs(t, err, &failover)
-					require.True(t, failover.RetryAfterOutput)
-					require.True(t, failover.RetryableOnSameAccount)
-					require.False(t, failover.ShouldRetryNextAccount())
-					require.NotContains(t, rec.Body.String(), "response.failed")
-					require.Contains(t, rec.Body.String(), "private answer")
+					require.NotErrorAs(t, err, &failover, "visible output must not trigger a replay")
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "private answer"))
 				})
 			}
 		}

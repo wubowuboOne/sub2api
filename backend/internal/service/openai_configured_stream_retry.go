@@ -12,8 +12,8 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Configured retries keep pre-answer progress private. Answer content streams
-// immediately; configured terminal failures may retry even after partial output.
+// Configured retries keep pre-answer progress private. Once semantic answer output is visible,
+// a failure is returned without replay so clients never receive duplicated partial answers.
 func openAIStreamConfiguredRetryEnabled(account *Account) bool {
 	if account == nil || account.Platform != PlatformOpenAI ||
 		!account.IsPoolMode() || account.GetPoolModeRetryCount() == 0 {
@@ -94,7 +94,7 @@ func OpenAIStreamRetryAccountID(ctx context.Context) int64 {
 func openAIStreamAllowsRetryAfterOutput(c *gin.Context, account *Account, payload []byte, message string, disconnected bool) bool {
 	if disconnected || c == nil || c.Request == nil || c.Request.Context().Err() != nil ||
 		OpenAIImageGenerationIntentFromContext(c.Request.Context()) ||
-		!openAIStreamConfiguredRetryEnabled(account) || account.Type != AccountTypeAPIKey || IsResponseCommitted(c) ||
+		!openAIStreamConfiguredRetryEnabled(account) || account.Type != AccountTypeAPIKey || IsResponseCommitted(c) || openAIStreamClientOutputStarted(c, false) ||
 		!account.IsPoolModeRetryableStatus(openAIStreamFailedEventSemanticStatus(payload, message)) {
 		return false
 	}

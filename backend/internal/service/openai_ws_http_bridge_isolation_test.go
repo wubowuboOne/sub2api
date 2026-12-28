@@ -206,12 +206,19 @@ func TestOpenAIWSHTTPBridgeSessionIsolationAcrossSameSessionHash(t *testing.T) {
 		clients = append(clients, conn)
 		payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-5","prompt_cache_key":%q,"client_metadata":{"thread_id":%q},"input":%q}`, id+"-cache", id+"-thread", id)
 		require.NoError(t, conn.Write(ctx, coderws.MessageText, []byte(payload)))
-		readEvent(conn, "response.created")
-		readEvent(conn, "response.output_item.added")
+		// Early lifecycle/opaque events are staged until real output. Synchronize
+		// on upstream receipt, not a client event that waits for release().
+		require.Eventually(t, func() bool {
+			upstream.mu.Lock()
+			defer upstream.mu.Unlock()
+			return len(upstream.requests) == len(clients)
+		}, 3*time.Second, time.Millisecond)
 	}
 	// Both HTTP streams are now in flight. Neither may replace the other.
 	release()
 	for i, id := range []string{"alpha", "beta"} {
+		readEvent(clients[i], "response.created")
+		readEvent(clients[i], "response.output_item.added")
 		event := readEvent(clients[i], "response.completed")
 		require.Equal(t, "resp_"+id+"_1", gjson.GetBytes(event, "response.id").String())
 	}

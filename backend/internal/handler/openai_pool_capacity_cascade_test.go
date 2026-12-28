@@ -228,6 +228,14 @@ func TestPoolCapacityExplicitPolicyCooldownDoesNotSlideAndRecovers(t *testing.T)
 			router := newPoolCapacityRouter(t, repo, upstream)
 			require.Equal(t, 200, servePoolCapacity(router, false).Code)
 			require.Equal(t, []int64{11, 12}, upstream.hits)
+			if pool {
+				require.Zero(t, repo.modelWrites, "one upstream member cannot suspend the pool")
+				recovered = true
+				require.Equal(t, 200, servePoolCapacity(router, false).Code)
+				require.Equal(t, []int64{11, 12, 11}, upstream.hits)
+				require.Zero(t, repo.modelWrites)
+				return
+			}
 			require.Equal(t, 1, repo.modelWrites, "generic unavailable still honors explicit model policy")
 			limits := repo.accounts[0].Extra["model_rate_limits"].(map[string]any)
 			entry := limits["gpt-6.1-sol"].(map[string]any)
@@ -264,29 +272,39 @@ func TestPoolCapacityRealQuotaAndModelRejectionStillIsolateOneAccountModel(t *te
 		{"quota", 429, `{"error":{"type":"usage_limit_reached","code":"insufficient_quota","message":"Rate limit exceeded: quota exhausted"}}`},
 		{"model-not-found", 404, `{"error":{"code":"model_not_found","message":"Model not found"}}`},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			repo := &poolCapacityRepo{openAIWSFailoverHandlerAccountRepoStub: openAIWSFailoverHandlerAccountRepoStub{
-				accounts: []service.Account{poolCapacityAccount(11, 1, true), poolCapacityAccount(12, 2, true)}}}
-			if tc.status == http.StatusNotFound {
-				// Explicit administrator policy retains missing-model isolation;
-				// default-pool no-cache behavior has its own regressions.
-				repo.accounts[0].Credentials["custom_error_codes_enabled"] = true
-				repo.accounts[0].Credentials["custom_error_codes"] = []any{float64(http.StatusNotFound)}
-			}
-			upstream := &poolCapacityTransport{reply: func(_ *http.Request, id int64) *http.Response {
-				if id == 11 {
-					return poolCapacityResponse(tc.status, "application/json", tc.body, "60")
+		for _, pool := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pool=%t", tc.name, pool), func(t *testing.T) {
+				repo := &poolCapacityRepo{openAIWSFailoverHandlerAccountRepoStub: openAIWSFailoverHandlerAccountRepoStub{
+					accounts: []service.Account{poolCapacityAccount(11, 1, pool), poolCapacityAccount(12, 2, pool)}}}
+				if tc.status == http.StatusNotFound {
+					// Explicit administrator policy retains missing-model isolation;
+					// default-pool no-cache behavior has its own regressions.
+					repo.accounts[0].Credentials["custom_error_codes_enabled"] = true
+					repo.accounts[0].Credentials["custom_error_codes"] = []any{float64(http.StatusNotFound)}
 				}
-				return poolCapacityResponse(200, "application/json", poolCapacityCompleted, "")
-			}}
-			router := newPoolCapacityRouter(t, repo, upstream)
-			require.Equal(t, 200, servePoolCapacity(router, false).Code)
-			require.Equal(t, 1, repo.modelWrites)
-			require.Equal(t, []int64{11, 12}, upstream.hits)
-			require.Equal(t, 200, servePoolCapacity(router, false).Code)
-			require.Equal(t, []int64{11, 12, 12}, upstream.hits)
-			require.True(t, repo.accounts[0].IsSchedulable(), "other models on this account remain eligible")
-		})
+				upstream := &poolCapacityTransport{reply: func(_ *http.Request, id int64) *http.Response {
+					if id == 11 {
+						return poolCapacityResponse(tc.status, "application/json", tc.body, "60")
+					}
+					return poolCapacityResponse(200, "application/json", poolCapacityCompleted, "")
+				}}
+				router := newPoolCapacityRouter(t, repo, upstream)
+				require.Equal(t, 200, servePoolCapacity(router, false).Code)
+				if pool {
+					require.Zero(t, repo.modelWrites)
+					require.Equal(t, []int64{11, 12}, upstream.hits)
+					require.Equal(t, 200, servePoolCapacity(router, false).Code)
+					require.Equal(t, []int64{11, 12, 11, 12}, upstream.hits)
+					require.True(t, repo.accounts[0].IsSchedulable())
+					return
+				}
+				require.Equal(t, 1, repo.modelWrites)
+				require.Equal(t, []int64{11, 12}, upstream.hits)
+				require.Equal(t, 200, servePoolCapacity(router, false).Code)
+				require.Equal(t, []int64{11, 12, 12}, upstream.hits)
+				require.True(t, repo.accounts[0].IsSchedulable(), "other models on this account remain eligible")
+			})
+		}
 	}
 }
 

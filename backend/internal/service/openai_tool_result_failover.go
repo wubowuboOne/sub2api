@@ -125,7 +125,7 @@ func (s *OpenAIGatewayService) applyOpenAIToolResultHTTPDecision(ctx context.Con
 		account.IsPoolMode() && account.IsPoolModeRetryableStatus(failure.StatusCode) {
 		failure.Scope = GatewayFailureScopeRequest
 		if ctx.Err() == nil && !c.Writer.Written() && !IsResponseCommitted(c) {
-			s.recordOpenAIAccountModelTransientFailure(account, model, time.Now())
+			s.modelBackoffFor(account).recordFailure(account.ID, model, time.Now())
 		}
 	}
 	failure.Reason = decision

@@ -1901,8 +1901,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						account.Type == service.AccountTypeAPIKey && account.IsPoolMode() &&
 						failoverErr.RetryableOnSameAccount && !failoverErr.RetryAfterOutput &&
 						account.IsPoolModeRetryableStatus(failoverErr.StatusCode)
-					if service.OpenAIAgentRecoveryNoReplay(c.Request.Context()) && !failoverErr.QuotaRejectedBeforeExecution &&
-						!agentPinnedRetry && !ownedToolRetry && failoverErr.Reason != service.OpenAIToolResultPoolRejected {
+					rejectedBeforeExecution := failoverErr.QuotaRejectedBeforeExecution || failoverErr.Reason == service.OpenAIToolResultPoolRejected
+					if service.OpenAIAgentRecoveryNoReplay(c.Request.Context()) && !rejectedBeforeExecution &&
+						!agentPinnedRetry && !ownedToolRetry {
 						reqLog.Warn("openai.failover_replay_blocked",
 							zap.Int64("account_id", account.ID),
 							zap.Int("upstream_status", failoverErr.StatusCode),
@@ -1957,7 +1958,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
-					if agentToolResult {
+					if agentToolResult && !rejectedBeforeExecution {
 						reqLog.Warn("openai.failover_stopped",
 							zap.String("reason", "agent_tool_result_continuation"),
 							zap.Int64("account_id", account.ID),

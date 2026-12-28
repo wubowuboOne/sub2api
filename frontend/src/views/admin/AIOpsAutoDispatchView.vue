@@ -17,7 +17,7 @@
         <p v-if="!controlEnabled" class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.controlOff') }}</p>
       </section>
 
-      <template>
+      <div class="space-y-5">
         <section class="card space-y-4 p-5">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3 dark:border-dark-700">
             <h2 class="font-semibold">{{ t('aiOpsAutoDispatch.configuration') }}</h2>
@@ -26,7 +26,7 @@
           <p v-if="locked" class="text-sm text-amber-700 dark:text-amber-300">{{ t('aiOpsAutoDispatch.locked') }}</p>
           <div class="grid gap-4 md:grid-cols-2">
             <label class="text-sm">{{ t('aiOpsAutoDispatch.poolName') }}
-              <input v-model.trim="poolName" class="input mt-1 w-full" maxlength="80" data-testid="dispatch-pool-name" :disabled="locked" />
+              <input ref="poolNameInput" v-model.trim="poolName" class="input mt-1 w-full" maxlength="80" data-testid="dispatch-pool-name" :disabled="locked" />
             </label>
             <div class="text-sm">
               <label class="text-sm">{{ t('aiOpsAutoDispatch.primary') }}
@@ -134,14 +134,14 @@
             <div class="mt-2 overflow-x-auto"><table class="w-full text-left text-xs"><tbody><tr v-for="probe in item.probes" :key="probe.id" class="border-t border-gray-100 dark:border-dark-700"><td class="py-2">{{ formatTime(probe.created_at) }}</td><td>{{ accountName(probe.account_id) }}</td><td>{{ probe.status }}</td><td>{{ probe.first_token_ms ?? '—' }} ms</td></tr><tr v-if="!item.probes.length"><td class="py-2 text-gray-500">{{ t('aiOpsAutoDispatch.noProbes') }}</td></tr></tbody></table></div>
           </details>
         </section>
-      </template>
+      </div>
     </main>
     <p v-else role="alert">{{ t('aiOpsAutoDispatch.unavailable') }}</p>
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import SmartOpsPageHeader from '@/components/admin/operations/SmartOpsPageHeader.vue'
@@ -156,6 +156,7 @@ const model = ref('')
 const policies = ref<AutoDispatchSnapshot[]>([])
 const selectedPolicyId = ref(0)
 const poolName = ref('')
+const poolNameInput = ref<HTMLInputElement | null>(null)
 const errorCategories = ref<string[]>([])
 const ignoreTemplates = ref<{ id: string; categories: string[] }[]>([])
 const ignoreTemplateId = ref('none')
@@ -375,7 +376,7 @@ function resetSearches() {
   backupSearch.value = ''
   searchedCandidates.value = []
 }
-function newPool() {
+async function newPool() {
   selectedPolicyId.value = 0
   model.value = ''
   resetSearches()
@@ -383,6 +384,8 @@ function newPool() {
   consent.value = false
   saved.value = false
   error.value = ''
+  await nextTick()
+  poolNameInput.value?.focus()
 }
 async function selectPool() {
   const selected = policies.value.find(item => item.policy.id === selectedPolicyId.value)

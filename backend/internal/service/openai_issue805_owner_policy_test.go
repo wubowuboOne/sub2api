@@ -165,11 +165,22 @@ func TestIssue805FinalSendPreservesHistoryAndDeliveryFences(t *testing.T) {
 			req, err := http.NewRequest(http.MethodPost, "https://other.example/responses", bytes.NewBufferString(body))
 			require.NoError(t, err)
 			finish, err := svc.prepareOpenAIAgentRecoveryAttempt(ctx, &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, req)
-			if mutation == "intact" {
+			if mutation == "canceled" {
+				require.ErrorIs(t, err, context.Canceled)
+				return
+			}
+			switch mutation {
+			case "intact":
 				require.NoError(t, err)
+				require.NotNil(t, openAIAgentRecoveryFromContext(ctx).delivery)
 				finish(true)
-			} else {
-				require.Error(t, err, "policy must not disable the final safety check")
+			case "tool_result", "user_history", "agent":
+				require.NoError(t, err)
+				require.Nil(t, openAIAgentRecoveryFromContext(ctx).delivery)
+				finish(true)
+			default:
+				require.Error(t, err, "pending, failed, conflicting or lost deliveries cannot be replayed")
+				finish(false)
 			}
 		})
 	}

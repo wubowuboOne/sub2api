@@ -53,7 +53,7 @@ func TestIssue715NativeCompactionKeepsProvenOwner(t *testing.T) {
 	}
 }
 
-func TestIssue715NativeCompactionStillChecksFinalWire(t *testing.T) {
+func TestIssue715NativeCompactionForwardsChangedFinalWire(t *testing.T) {
 	for _, change := range []string{"account", "credentials", "url", "authorization", "organization", "model", "task", "other_beta", "other_beta_before_build", "missing_body"} {
 		t.Run(change, func(t *testing.T) {
 			svc := &OpenAIGatewayService{cfg: &config.Config{}}
@@ -75,14 +75,11 @@ func TestIssue715NativeCompactionStillChecksFinalWire(t *testing.T) {
 				req.Header.Set("x-codex-beta-features", "other_feature")
 			}
 			applyOpenAICodexBetaFeatures(c, account, req.Header)
-			want := "wire_changed"
 			switch change {
 			case "account":
 				account.ID++
-				want = "owner_unavailable"
 			case "credentials":
 				account.Credentials["api_key"] = "rotated"
-				want = "route_changed"
 			case "url":
 				req.URL.Host = "different.example"
 			case "authorization":
@@ -99,10 +96,14 @@ func TestIssue715NativeCompactionStillChecksFinalWire(t *testing.T) {
 			case "missing_body":
 				req.GetBody = nil
 			}
-			_, err = svc.prepareOpenAIAgentRecoveryAttempt(ctx, account, req)
-			var recovery *OpenAIAgentRecoveryError
-			require.ErrorAs(t, err, &recovery)
-			require.Equal(t, want, recovery.Reason)
+			finish, err := svc.prepareOpenAIAgentRecoveryAttempt(ctx, account, req)
+			defer finish(false)
+			if change == "account" || change == "credentials" {
+				require.Error(t, err, "compaction cannot authorize a different account or credential")
+			} else {
+				require.NoError(t, err, "compaction wire changes alone must not reject the request")
+			}
+			require.Nil(t, openAIAgentRecoveryFromContext(ctx).delivery)
 		})
 	}
 }
@@ -148,7 +149,7 @@ func TestIssue715UnknownCompactionDoesNotLearnOwner(t *testing.T) {
 	require.Empty(t, svc.agentMessageRecovery.bindings)
 }
 
-func TestIssue715NormalContinuationStillRequiresExactBetaFeatures(t *testing.T) {
+func TestIssue715NormalContinuationForwardsChangedBetaFeatures(t *testing.T) {
 	svc := &OpenAIGatewayService{cfg: &config.Config{}}
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	issue715LearnRoute(t, svc, account, issue715OpaqueBody)
@@ -160,9 +161,7 @@ func TestIssue715NormalContinuationStillRequiresExactBetaFeatures(t *testing.T) 
 	req.Header.Set("Authorization", "Bearer fixture")
 	req.Header.Set("x-codex-beta-features", "remote_compaction_v2")
 	_, err = svc.prepareOpenAIAgentRecoveryAttempt(ctx, account, req)
-	var recovery *OpenAIAgentRecoveryError
-	require.ErrorAs(t, err, &recovery)
-	require.Equal(t, "wire_changed", recovery.Reason)
+	require.NoError(t, err)
 }
 
 func TestIssue715NativeCompactionAcceptsClientCapability(t *testing.T) {

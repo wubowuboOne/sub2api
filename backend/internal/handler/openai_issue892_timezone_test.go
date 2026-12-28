@@ -282,14 +282,12 @@ func TestIssue892OpaqueEnvironmentAdapters(t *testing.T) {
 						h.cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 						issue805Policy(t, h.cfg, true)
 						answer := issue758Request(t, h, body)
-						if scenario == "aligned" {
+						if scenario == "aligned" || scenario == "mismatch" {
 							require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 							issue758CompletedResponse(t, answer.Body.String(), false)
 						} else {
 							require.Equal(t, http.StatusConflict, answer.Code, answer.Body.String())
-							if scenario == "mismatch" {
-								require.Contains(t, answer.Body.String(), "encrypted_agent_recovery_wire_changed")
-							} else {
+							if scenario != "mismatch" {
 								require.Contains(t, []string{"encrypted_agent_recovery_owner_conflict", "encrypted_agent_recovery_owner_unavailable", "encrypted_agent_recovery_delivery_pending"}, gjson.Get(answer.Body.String(), "error.code").String())
 							}
 						}
@@ -298,10 +296,10 @@ func TestIssue892OpaqueEnvironmentAdapters(t *testing.T) {
 						body, err = sjson.Set(body, "type", "response.create")
 						require.NoError(t, err)
 						issue715WSSend(t, h.clientConn, body)
-						if scenario == "aligned" {
+						if scenario == "aligned" || scenario == "mismatch" {
 							require.Equal(t, "response.completed", gjson.GetBytes(issue715WSRead(t, h.clientConn), "type").String())
 						} else {
-							code := "encrypted_agent_recovery_wire_changed"
+							code := "encrypted_agent_recovery_owner_conflict"
 							if scenario == "pending" {
 								code = "encrypted_agent_recovery_delivery_pending"
 							} else if scenario == "failed" {
@@ -313,14 +311,16 @@ func TestIssue892OpaqueEnvironmentAdapters(t *testing.T) {
 					}
 					u.mu.Lock()
 					defer u.mu.Unlock()
-					if scenario == "aligned" {
-						require.Len(t, u.frames, 1, "an intact first-seen opaque envelope reaches the selected adapter once")
-						require.JSONEq(t, gjson.Get(want, "input").Raw, gjson.GetBytes(u.frames[0], "input").Raw)
-						require.JSONEq(t, gjson.Get(body, "input.0").Raw, gjson.GetBytes(u.frames[0], "input.0").Raw)
-						require.Equal(t, "9007199254740993", gjson.GetBytes(u.frames[0], "input.1.sequence").Raw)
-						require.Len(t, issue805Owners(t, clients()), 1, "the new opaque output must complete transactional delivery")
+					if scenario == "aligned" || scenario == "mismatch" {
+						require.Len(t, u.frames, 1, "a changed but valid opaque envelope reaches the selected adapter once")
+						if scenario == "aligned" {
+							require.JSONEq(t, gjson.Get(want, "input").Raw, gjson.GetBytes(u.frames[0], "input").Raw)
+							require.JSONEq(t, gjson.Get(body, "input.0").Raw, gjson.GetBytes(u.frames[0], "input.0").Raw)
+							require.Equal(t, "9007199254740993", gjson.GetBytes(u.frames[0], "input.1.sequence").Raw)
+							require.Len(t, issue805Owners(t, clients()), 1, "the new opaque output must complete transactional delivery")
+						}
 					} else {
-						require.Empty(t, u.frames, "changed opaque envelopes and new delivery fences must stop before physical send")
+						require.Empty(t, u.frames, "delivery fences must stop before physical send")
 					}
 				})
 			}

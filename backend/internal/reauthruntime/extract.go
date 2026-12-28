@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 func extract(data []byte, root string) error {
@@ -31,7 +30,7 @@ func extract(data []byte, root string) error {
 		if name == "." && h.Typeflag == tar.TypeDir {
 			continue
 		}
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		if !filepath.IsLocal(name) {
 			return errors.New("unsafe archive path")
 		}
 		path := filepath.Join(root, name)

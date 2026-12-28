@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -271,7 +273,7 @@ func TestIssue715PlainRequestsWithoutSafeCaptureKeepOriginalBehavior(t *testing.
 	}
 }
 
-func TestIssue715RecoveryIncludesActualWireHeaderCasing(t *testing.T) {
+func TestIssue715RecoveryForwardsChangedWireHeaderCasing(t *testing.T) {
 	svc := &OpenAIGatewayService{cfg: &config.Config{}}
 	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
 	c, _ := newTurnStateTestContext(t, 715, "fixture-session")
@@ -286,9 +288,7 @@ func TestIssue715RecoveryIncludesActualWireHeaderCasing(t *testing.T) {
 	ctx = svc.WithOpenAIAgentMessageRecovery(context.Background(), c, []byte(issue715OpaqueBody), "fixture-session", "gpt-6-astra")
 	req.Header["openai-organization"] = []string{"fixture-org-two"}
 	_, err = svc.prepareOpenAIAgentRecoveryAttempt(ctx, account, req)
-	var recovery *OpenAIAgentRecoveryError
-	require.ErrorAs(t, err, &recovery, "a raw-cased wire identity change must not hide behind Header.Get")
-	require.Equal(t, "wire_changed", recovery.Reason)
+	require.NoError(t, err, "a changed wire header must not block the upstream request")
 }
 
 func TestIssue715ToolResultContinuationCoversCodexOutputTypes(t *testing.T) {
@@ -302,4 +302,25 @@ func TestIssue715ToolResultContinuationCoversCodexOutputTypes(t *testing.T) {
 		ctx := svc.WithOpenAIAgentMessageRecovery(context.Background(), c, []byte(body), "fixture-session", "gpt-6-astra")
 		require.True(t, OpenAIAgentToolResultContinuation(ctx), typ+" must retain the proven owner during configured retries")
 	}
+}
+
+func TestOpenAIRecoveryCancelWhileInspectingBody(t *testing.T) {
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	c, _ := newTurnStateTestContext(t, 715, "fixture-session")
+	c.Set("api_key", &APIKey{ID: 715, GroupID: int64Ptr(715)})
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := svc.WithOpenAIAgentMessageRecovery(parent, c, []byte(issue715OpaqueBody), "fixture-session", "gpt-6-astra")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://native.example/v1/responses", strings.NewReader(issue715OpaqueBody))
+	require.NoError(t, err)
+	getBody := req.GetBody
+	req.GetBody = func() (io.ReadCloser, error) {
+		cancel()
+		return getBody()
+	}
+	finish, err := svc.prepareOpenAIAgentRecoveryAttempt(ctx, account, req)
+	require.ErrorIs(t, err, context.Canceled)
+	finish(true)
+	require.Empty(t, svc.agentMessageRecovery.bindings)
 }

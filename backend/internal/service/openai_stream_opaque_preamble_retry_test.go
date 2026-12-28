@@ -204,6 +204,24 @@ func TestOpenAIOpaquePreamblePartialWriteDoesNotAuthorizeRetry(t *testing.T) {
 	require.Positive(t, c.Writer.Size())
 }
 
+func TestOpenAIStagedOpaqueOutputRequiresConfirmation(t *testing.T) {
+	var staged openAIStagedOpaqueOutput
+	staged.observe(`{"item":{"id":"one","type":"reasoning","encrypted_content":"opaque"}}`, "response.output_item.added")
+	for _, terminal := range []string{
+		`{"output":[]}`,
+		`{"output":[{"id":"other","type":"reasoning","encrypted_content":"opaque"}]}`,
+		`{"output":[{"id":"one","type":"reasoning"}]}`,
+	} {
+		require.False(t, staged.confirmed([]byte(terminal)))
+	}
+	require.True(t, staged.confirmed([]byte(`{"response":{"output":[{"id":"one","type":"reasoning","encrypted_content":"opaque"}]}}`)))
+	// Only the earlier of two staged items is present in the terminal.
+	staged.observe(`{"item":{"id":"two","type":"compaction","encrypted_content":"opaque2"}}`, "response.output_item.added")
+	staged.observe(`{"item":{"type":"reasoning","encrypted_content":"opaque3"}}`, "response.output_item.added")
+	require.False(t, staged.confirmed([]byte(`{"output":[{"id":"one","type":"compaction","encrypted_content":"opaque"}]}`)))
+	require.True(t, staged.confirmed([]byte(`{"output":[{"id":"one","type":"reasoning","encrypted_content":"opaque"}]}`)))
+}
+
 func TestOpenAIOpaqueCompletedItemSurvivesThinSuccessfulTerminal(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, kind := range []string{"reasoning", "compaction"} {

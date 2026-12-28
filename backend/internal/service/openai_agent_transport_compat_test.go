@@ -61,9 +61,8 @@ func TestOpenAIAgentWSCompatibleTransportPreservesHistory(t *testing.T) {
 						err = manager.beginSocket(account, source, payload, "wss://native.example/v1/responses", http.Header{"Authorization": {"Bearer fixture"}}, mode)
 					}
 					if mutation != "intact" {
-						var refusal *OpenAIAgentRecoveryError
-						require.ErrorAs(t, err, &refusal)
-						require.Equal(t, "wire_changed", refusal.Reason)
+						require.NoError(t, err, "changed request bodies must pass through the upstream send path")
+						require.Equal(t, original, source)
 						return
 					}
 					require.NoError(t, err)

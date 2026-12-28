@@ -593,7 +593,7 @@ func TestIssue715HTTPRecoveryCannotBypassLongContextPermission(t *testing.T) {
 	require.Equal(t, []int64{1}, upstream.ids, "compatibility ownership must not override API-key permissions")
 }
 
-func TestIssue715HTTPFinalWireChangeHasCompatibilityEnvelope(t *testing.T) {
+func TestIssue715HTTPFinalWireChangeIsForwarded(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	accounts := issue715Accounts()
 	credentials := func(org string) map[string]any {
@@ -607,9 +607,8 @@ func TestIssue715HTTPFinalWireChangeHasCompatibilityEnvelope(t *testing.T) {
 	require.Equal(t, 200, status, answer)
 	accounts[0].Credentials = credentials("fixture-org-two")
 	status, answer = issue715Request(t, handler, issue715Body(true, false), 99, "fixture-715-thread", false)
-	require.Equal(t, 409, status, "final-send wire refusal must be a classified compatibility error")
-	require.Equal(t, "encrypted_agent_recovery_wire_changed", gjson.Get(answer, "error.code").String())
-	require.Equal(t, []int64{1}, upstream.ids, "changed final wire must be refused before upstream submission")
+	require.Equal(t, 200, status, answer)
+	require.Equal(t, []int64{1, 1}, upstream.ids, "changed final wire must be submitted to the selected upstream account")
 }
 
 func TestIssue715HTTPFailedDeliveryKeepsCompletedUsage(t *testing.T) {

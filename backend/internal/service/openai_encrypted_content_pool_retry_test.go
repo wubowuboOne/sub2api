@@ -98,9 +98,8 @@ func TestOpenAIEncryptedContentPoolRetryAfterOutput(t *testing.T) {
 				resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body + configuredRetryEvent(encryptedPoolRetryFailure)))}
 				err := runConfiguredRetryStream(&OpenAIGatewayService{cfg: &config.Config{}}, c, resp, account, path)
 				var retry *UpstreamFailoverError
-				require.ErrorAs(t, err, &retry)
-				require.True(t, retry.RetryAfterOutput)
-				require.False(t, retry.ShouldRetryNextAccount())
+				require.Error(t, err)
+				require.NotErrorAs(t, err, &retry, "visible output must not trigger a replay")
 				require.True(t, c.Writer.Written())
 			})
 		}

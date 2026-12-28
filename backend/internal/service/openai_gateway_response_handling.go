@@ -311,6 +311,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	agentCompleted := false
 	protectionTerminalSuccessful := false
 	responsesSemanticOutputSeen := false
+	var stagedOpaque openAIStagedOpaqueOutput
 	agentSSE429PreambleOnly := configuredStreamRetry && openAIAgentRecoveryPreservesHistory(ctx)
 	capacityFailoverSuppressedLogged := false
 	failedMessage := ""
@@ -1054,9 +1055,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if ttftMode != OpenAITTFTModeVisible {
 					startsLegacyTTFTOutput = forceFlushFailedEvent || openAIStreamDataStartsLegacySemanticTTFT(data, eventType)
 				}
+				opaquePreamble := !startsClientOutput && openAIStreamDataIsOpaquePreamble(data, eventType)
+				if opaquePreamble {
+					stagedOpaque.observe(data, eventType)
+				}
 				if stageFirstOutput {
 					eventStartsClientOutput = eventStartsClientOutput || startsClientOutput
-					eventStartsUpstreamProgress = eventStartsUpstreamProgress || (!forceFlushFailedEvent && startsUpstreamOutput) || openAIStreamDataIsOpaquePreamble(data, eventType)
+					eventStartsUpstreamProgress = eventStartsUpstreamProgress || (!forceFlushFailedEvent && startsUpstreamOutput) || opaquePreamble
 					eventStartsTTFTOutput = eventStartsTTFTOutput || startsTTFTOutput
 					eventStartsLegacyTTFTOutput = eventStartsLegacyTTFTOutput || startsLegacyTTFTOutput
 					if startsClientOutput {
@@ -1078,7 +1083,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			// is already unconditional.
 			if account != nil && (account.Platform == PlatformOpenAI || account.Platform == PlatformGrok) &&
 				(eventType == "response.completed" || eventType == "response.done") &&
-				!clientDisconnected && !sawFailedEvent && !responsesSemanticOutputSeen && !clientOutputStarted &&
+				!clientDisconnected && !sawFailedEvent && !responsesSemanticOutputSeen && !clientOutputStarted && !stagedOpaque.confirmed(dataBytes) &&
 				openAIResponsesCompletedEventIsEmpty(dataBytes, usage) {
 				sawTerminalEvent = true
 				streamEarlyErr = newOpenAIResponsesEmptyCompletedFailoverError(c, account, upstreamRequestID)

@@ -200,6 +200,7 @@ func TestOpenAIAgentToolResultConfiguredRetryRecoveryAndStops(t *testing.T) {
 	}{
 		{name: "http_524_recovers", status: 524, retries: 10, recoverAfter: 2, wantCalls: 3},
 		{name: "http_502_recovers", status: 502, retries: 10, recoverAfter: 2, wantCalls: 3},
+		{name: "http_502_store_unspecified", status: 502, retries: 10, wantCalls: 1},
 		{name: "http_429_recovers", status: 429, retries: 10, recoverAfter: 2, wantCalls: 3},
 		{name: "http_413_recovers", status: 413, retries: 10, recoverAfter: 2, wantCalls: 3},
 		{name: "bps_stream_failure_recovers", status: 502, retries: 10, recoverAfter: 2, wantCalls: 3, streamFailure: true},
@@ -237,6 +238,9 @@ func TestOpenAIAgentToolResultConfiguredRetryRecoveryAndStops(t *testing.T) {
 				var payload map[string]any
 				require.NoError(t, json.Unmarshal([]byte(body), &payload))
 				payload["prompt_cache_key"] = "fixture-stable-retry-cache"
+				if tc.name == "http_502_recovers" {
+					payload["store"] = false // only stateless inference qualifies for a pinned 502 retry
+				}
 				encoded, err := json.Marshal(payload)
 				require.NoError(t, err)
 				return string(encoded)
@@ -312,6 +316,10 @@ func TestOpenAIAgentToolResultConfiguredRetryRecoveryAndStops(t *testing.T) {
 			} else if tc.stop != "" {
 				require.Equal(t, http.StatusConflict, rec.Code)
 				require.Contains(t, rec.Body.String(), "encrypted_agent_recovery_route_changed")
+			} else if tc.name == "http_502_store_unspecified" {
+				require.Equal(t, http.StatusConflict, rec.Code)
+				require.Equal(t, "tool_result_delivery_unknown", gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+				require.Equal(t, "false", rec.Header().Get("X-Should-Retry"))
 			} else if tc.oauth {
 				require.Equal(t, http.StatusTooManyRequests, rec.Code)
 			} else {

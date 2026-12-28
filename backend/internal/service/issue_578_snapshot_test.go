@@ -100,6 +100,14 @@ func TestIssue578SparkQueryIndependentWindow(t *testing.T) {
 	require.Equal(t, 89.0, current.Extra["codex_5h_used_percent"], "shadow must not overwrite parent")
 }
 
+// These order-sensitive tests require distinct timestamps, even on hosts
+// where successive calls to time.Now may return the same wall clock value.
+func issue578WaitForNextObservation(t *testing.T) {
+	t.Helper()
+	stamp := time.Now().UTC()
+	require.Eventually(t, func() bool { return time.Now().UTC().After(stamp) }, time.Second, time.Millisecond)
+}
+
 func TestIssue578ExplicitRefreshWinsDelayedHeader(t *testing.T) {
 	a := issue578Account()
 	r := &issue578Repo{accounts: map[int64]*Account{a.ID: a}}
@@ -107,6 +115,7 @@ func TestIssue578ExplicitRefreshWinsDelayedHeader(t *testing.T) {
 	s.UpdateCodexUsageSnapshotFromHeaders(context.Background(), a.ID, excelBPSQuotaHeaders("89", "20"))
 	require.Eventually(t, func() bool { r.mu.Lock(); defer r.mu.Unlock(); return r.writes == 1 }, time.Second, time.Millisecond)
 	s.UpdateCodexUsageSnapshotFromHeaders(context.Background(), a.ID, excelBPSQuotaHeaders("95", "20"))
+	issue578WaitForNextObservation(t)
 	q := issue578Quota(t, r, func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if req.URL.Path == "/backend-api/wham/usage" {
@@ -168,6 +177,7 @@ func TestIssue578OlderQueryCannotUndoLaterHeaders(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("quota query did not reach the local server")
 	}
+	issue578WaitForNextObservation(t)
 	s := &OpenAIGatewayService{accountRepo: r, codexSnapshotThrottle: newAccountWriteThrottle(40 * time.Millisecond)}
 	s.UpdateCodexUsageSnapshotFromHeaders(context.Background(), a.ID, excelBPSQuotaHeaders("100", "20"))
 	issue578WaitUsage(t, r, a.ID, 100)

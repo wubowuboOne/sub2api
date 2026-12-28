@@ -151,9 +151,7 @@ func TestOpenAIOAuthStandaloneMetadataProjectionFrozen(t *testing.T) {
 			if mutation == "intact" {
 				require.NoError(t, err)
 			} else {
-				var refusal *OpenAIAgentRecoveryError
-				require.ErrorAs(t, err, &refusal)
-				require.Equal(t, "wire_changed", refusal.Reason)
+				require.NoError(t, err, "a changed native wire must not be blocked")
 			}
 			require.Equal(t, expectedWire, openAIAgentRecoveryFromContext(next).nativeInputDigest)
 		})

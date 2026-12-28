@@ -16,7 +16,7 @@ import (
 
 const issue842Source = `{"model":"gpt-6-astra","store":false,"input":[{"type":"agent_message","author":"fixture-parent","recipient":"fixture-worker","encrypted_content":"fixture-agent842"},{"type":"reasoning","status":"completed","id":"rs_fixture842","summary":[],"content":[{"type":"reasoning_text","text":"readable reasoning842"}],"encrypted_content":"fixture-reasoning842"},{"type":"message","role":"user","content":"keep task842","sequence":9007199254740993},{"type":"function_call","name":"record","call_id":"fc_fixture842","arguments":"{\"n\":9007199254740993}"},{"type":"function_call_output","call_id":"fc_fixture842","output":"already recorded842"}]}`
 
-func TestIssue842FrozenWSInputRejectsSemanticMutation(t *testing.T) {
+func TestIssue842FrozenWSInputForwardsSemanticMutation(t *testing.T) {
 	for _, mutation := range []string{"intact", "agent_cipher", "author", "reasoning_cipher", "readable_reasoning", "task", "arguments", "result", "pair", "order", "precision", "drop_reasoning", "inject_status", "mutate_source"} {
 		t.Run(mutation, func(t *testing.T) {
 			svc := &OpenAIGatewayService{cfg: &config.Config{}}
@@ -81,15 +81,13 @@ func TestIssue842FrozenWSInputRejectsSemanticMutation(t *testing.T) {
 				require.Contains(t, string(payload), "readable reasoning842")
 				require.Contains(t, string(payload), "9007199254740993")
 			} else {
-				var refusal *OpenAIAgentRecoveryError
-				require.ErrorAs(t, err, &refusal, "a frozen snapshot cannot trust later source or wire mutation")
-				require.Equal(t, "wire_changed", refusal.Reason)
+				require.NoError(t, err, "a changed source or wire must pass through")
 			}
 		})
 	}
 }
 
-func TestIssue842FrozenHTTPInputRejectsSemanticMutation(t *testing.T) {
+func TestIssue842FrozenHTTPInputForwardsSemanticMutation(t *testing.T) {
 	for _, replacement := range []string{"fixture-agent842", "readable reasoning842", "keep task842", "9007199254740993", "already recorded842"} {
 		t.Run(replacement, func(t *testing.T) {
 			svc := &OpenAIGatewayService{cfg: &config.Config{}}
@@ -106,14 +104,12 @@ func TestIssue842FrozenHTTPInputRejectsSemanticMutation(t *testing.T) {
 			req, err := http.NewRequest(http.MethodPost, "https://fixture.example/v1/responses", bytes.NewBufferString(mutated))
 			require.NoError(t, err)
 			_, err = svc.prepareOpenAIAgentRecoveryAttempt(ctx, &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, req)
-			var refusal *OpenAIAgentRecoveryError
-			require.ErrorAs(t, err, &refusal)
-			require.Equal(t, "wire_changed", refusal.Reason)
+			require.NoError(t, err)
 		})
 	}
 }
 
-func TestIssue842OAuthProjectionRejectsChangedSourceOrWire(t *testing.T) {
+func TestIssue842OAuthProjectionForwardsChangedSourceOrWire(t *testing.T) {
 	for _, mutation := range []string{"intact", "source_input", "source_controls", "final_input", "promoted_instructions"} {
 		t.Run(mutation, func(t *testing.T) {
 			svc := &OpenAIGatewayService{cfg: &config.Config{}}
@@ -142,9 +138,8 @@ func TestIssue842OAuthProjectionRejectsChangedSourceOrWire(t *testing.T) {
 			account := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
 			preparedCtx, prepared, err := preparer.prepareOpenAIAgentOAuthReplay(ctx, account, body)
 			if strings.HasPrefix(mutation, "source_") {
-				var refusal *OpenAIAgentRecoveryError
-				require.ErrorAs(t, err, &refusal)
-				require.Equal(t, "wire_changed", refusal.Reason)
+				require.NoError(t, err)
+				require.Equal(t, body, prepared)
 				return
 			}
 			require.NoError(t, err)
@@ -174,9 +169,7 @@ func TestIssue842OAuthProjectionRejectsChangedSourceOrWire(t *testing.T) {
 				require.NoError(t, err)
 				finish(true)
 			} else {
-				var refusal *OpenAIAgentRecoveryError
-				require.ErrorAs(t, err, &refusal)
-				require.Equal(t, "wire_changed", refusal.Reason)
+				require.NoError(t, err)
 			}
 		})
 	}

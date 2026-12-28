@@ -427,12 +427,8 @@ func TestPluginSSEPoolStreamsOutputWithoutGrantingEarlyMetadata(t *testing.T) {
 						} else {
 							var failover *UpstreamFailoverError
 							require.Error(t, err)
-							if scenario == "truncated" {
-								require.NotErrorAs(t, err, &failover)
-							} else {
-								require.ErrorAs(t, err, &failover)
-								require.True(t, failover.RetryAfterOutput)
-							}
+							require.NotErrorAs(t, err, &failover, "never replay after visible plugin output")
+							require.Equal(t, 1, strings.Count(w.Body.String(), "private answer"))
 							require.True(t, c.Writer.Written())
 						}
 					})

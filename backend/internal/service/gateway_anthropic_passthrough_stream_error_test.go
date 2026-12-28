@@ -62,6 +62,14 @@ func newAnthropicPassthroughStreamTestService(repo AccountRepository, keepaliveS
 	}
 }
 
+// Persistent error rules act on a direct account. For a pool, one member's
+// error must not suspend its peers (see the explicit pool case below).
+func newAnthropicPassthroughRuleAccount(id int64, rule map[string]any) *Account {
+	account := newAnthropicPassthroughPoolAccount(id, rule)
+	account.Credentials["pool_mode"] = false
+	return account
+}
+
 func newAnthropicPassthroughPoolAccount(id int64, rules ...map[string]any) *Account {
 	rawRules := make([]any, 0, len(rules))
 	for _, r := range rules {
@@ -221,10 +229,32 @@ func TestAnthropicAPIKeyPassthrough_PreCommitInBandConcurrencyErrorFailsOverAndT
 		require.Equal(t, http.StatusTooManyRequests, opsErrs[0].UpstreamStatusCode)
 	})
 
-	t.Run("matched_model_rule_cools_model_and_disables_same_account_retry", func(t *testing.T) {
+	t.Run("matched_pool_rule_retains_request_retry_without_cooling_peers", func(t *testing.T) {
 		repo := &tempUnschedScopeRepoStub{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 0)
 		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+			"error_code": float64(http.StatusTooManyRequests), "keywords": []any{"concurrency limit exceeded"},
+			"scope": TempUnschedScopeModel, "duration_minutes": float64(3),
+		})
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(streamPayload))}
+		res, err := svc.handleStreamingResponseAnthropicAPIKeyPassthrough(context.Background(), resp, c, account, time.Now(), "claude-opus-5-5")
+		require.Nil(t, res)
+		var failover *UpstreamFailoverError
+		require.ErrorAs(t, err, &failover)
+		require.Equal(t, http.StatusTooManyRequests, failover.StatusCode)
+		require.True(t, failover.RetryableOnSameAccount)
+		require.Empty(t, rec.Body.String())
+		require.Zero(t, repo.tempCalls)
+		require.Empty(t, repo.modelRateLimitCalls)
+	})
+
+	t.Run("matched_model_rule_cools_model_and_disables_same_account_retry", func(t *testing.T) {
+		repo := &tempUnschedScopeRepoStub{}
+		svc := newAnthropicPassthroughStreamTestService(repo, 0)
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(http.StatusTooManyRequests),
 			"keywords":         []any{"concurrency limit exceeded"},
 			"scope":            TempUnschedScopeModel,
@@ -264,7 +294,7 @@ func TestAnthropicAPIKeyPassthrough_BareDataErrorWithoutEventLineFailsOverAndTri
 
 	repo := &tempUnschedScopeRepoStub{}
 	svc := newAnthropicPassthroughStreamTestService(repo, 0)
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(http.StatusBadGateway),
 		"keywords":         []any{"upstream access forbidden"},
 		"scope":            TempUnschedScopeModel,
@@ -299,7 +329,7 @@ func TestAnthropicAPIKeyPassthrough_LeadingPingAndCommentsBeforeErrorStillFailOv
 
 	repo := &tempUnschedScopeRepoStub{}
 	svc := newAnthropicPassthroughStreamTestService(repo, 0)
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(http.StatusTooManyRequests),
 		"keywords":         []any{"concurrency limit exceeded"},
 		"scope":            TempUnschedScopeModel,
@@ -419,9 +449,9 @@ func TestAnthropicAPIKeyPassthrough_EventHeaderOverrideDoesNotDropMessageStart(t
 func TestAnthropicAPIKeyPassthrough_ErrorWithoutTrailingBlankLineOnEOFStillFailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	repo := &tempUnschedScopeRepoStub{}
+	repo := &poolNoCooldownRepo{}
 	svc := newAnthropicPassthroughStreamTestService(repo, 0)
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(529),
 		"keywords":         []any{"overloaded"},
 		"scope":            TempUnschedScopeAccount,
@@ -445,7 +475,10 @@ func TestAnthropicAPIKeyPassthrough_ErrorWithoutTrailingBlankLineOnEOFStillFails
 	require.ErrorAs(t, err, &failover)
 	require.Equal(t, 529, failover.StatusCode)
 	require.Empty(t, rec.Body.String())
-	require.Equal(t, 1, repo.tempCalls)
+	// A direct account uses the global overload policy before temporary rules.
+	require.Equal(t, 1, repo.overloadCalls)
+	require.Zero(t, repo.tempCalls)
+	require.Empty(t, repo.modelRateLimitCalls)
 }
 
 func TestAnthropicAPIKeyPassthrough_MultiLineErrorDataAndReadErrorMidEvent(t *testing.T) {
@@ -454,7 +487,7 @@ func TestAnthropicAPIKeyPassthrough_MultiLineErrorDataAndReadErrorMidEvent(t *te
 	t.Run("multiline_error_data_json", func(t *testing.T) {
 		repo := &tempUnschedScopeRepoStub{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 0)
-		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(http.StatusTooManyRequests),
 			"keywords":         []any{"concurrency limit exceeded"},
 			"scope":            TempUnschedScopeModel,
@@ -484,9 +517,9 @@ func TestAnthropicAPIKeyPassthrough_MultiLineErrorDataAndReadErrorMidEvent(t *te
 	})
 
 	t.Run("read_error_after_buffered_error_event_still_fails_over", func(t *testing.T) {
-		repo := &tempUnschedScopeRepoStub{}
+		repo := &poolNoCooldownRepo{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 0)
-		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(529),
 			"keywords":         []any{"overloaded"},
 			"scope":            TempUnschedScopeModel,
@@ -510,7 +543,10 @@ func TestAnthropicAPIKeyPassthrough_MultiLineErrorDataAndReadErrorMidEvent(t *te
 		var failover *UpstreamFailoverError
 		require.ErrorAs(t, err, &failover)
 		require.Equal(t, 529, failover.StatusCode)
-		require.Len(t, repo.modelRateLimitCalls, 1)
+		// A direct account uses the global overload policy before temporary rules.
+		require.Equal(t, 1, repo.overloadCalls)
+		require.Zero(t, repo.tempCalls)
+		require.Empty(t, repo.modelRateLimitCalls)
 	})
 }
 
@@ -519,7 +555,7 @@ func TestAnthropicAPIKeyPassthrough_PostCommitKeepalivePingStillTriggersTempUnsc
 
 	repo := &tempUnschedScopeRepoStub{}
 	svc := newAnthropicPassthroughStreamTestService(repo, 1)
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(http.StatusTooManyRequests),
 		"keywords":         []any{"concurrency limit exceeded"},
 		"scope":            TempUnschedScopeModel,
@@ -578,7 +614,7 @@ func TestAnthropicAPIKeyPassthrough_PostCommitAfterMessageStartErrorStillTrigger
 
 	repo := &tempUnschedScopeRepoStub{}
 	svc := newAnthropicPassthroughStreamTestService(repo, 0)
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(http.StatusBadGateway),
 		"keywords":         []any{"upstream access forbidden"},
 		"scope":            TempUnschedScopeModel,
@@ -647,7 +683,7 @@ func TestAnthropicAPIKeyPassthrough_InvalidRequest400ErrorDoesNotFailOver(t *tes
 	t.Run("matching_400_rule_still_triggers_temp_unsched", func(t *testing.T) {
 		repo := &tempUnschedScopeRepoStub{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 0)
-		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(http.StatusBadRequest),
 			"keywords":         []any{"consumer terms"},
 			"scope":            TempUnschedScopeAccount,
@@ -679,7 +715,7 @@ func TestAnthropicAPIKeyPassthrough_EmptyCleanEOFFailsOverAndChecks502Rule(t *te
 	t.Run("uncommitted_empty_stream_fails_over", func(t *testing.T) {
 		repo := &tempUnschedScopeRepoStub{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 0)
-		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(http.StatusBadGateway),
 			"keywords":         []any{"stream ended without a response"},
 			"scope":            TempUnschedScopeModel,
@@ -708,7 +744,7 @@ func TestAnthropicAPIKeyPassthrough_EmptyCleanEOFFailsOverAndChecks502Rule(t *te
 	t.Run("post_keepalive_empty_stream_with_upstream_ping_checks_rule", func(t *testing.T) {
 		repo := &tempUnschedScopeRepoStub{}
 		svc := newAnthropicPassthroughStreamTestService(repo, 1)
-		account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+		account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 			"error_code":       float64(http.StatusBadGateway),
 			"keywords":         []any{"stream ended without a response"},
 			"scope":            TempUnschedScopeModel,
@@ -848,7 +884,7 @@ func TestAnthropicAPIKeyPassthrough_ForwardEntryPointPreservesFailoverNilResult(
 			)),
 		},
 	}
-	account := newAnthropicPassthroughPoolAccount(253, map[string]any{
+	account := newAnthropicPassthroughRuleAccount(253, map[string]any{
 		"error_code":       float64(http.StatusTooManyRequests),
 		"keywords":         []any{"concurrency limit exceeded"},
 		"scope":            TempUnschedScopeModel,

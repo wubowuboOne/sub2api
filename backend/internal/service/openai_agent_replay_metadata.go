@@ -40,7 +40,14 @@ func (s *OpenAIGatewayService) prepareOpenAIAgentOAuthReplayForTransport(ctx con
 	}
 	if len(r.replaySource) == 0 || openAIAgentRecoveryInputDigest(body) != r.inputDigest ||
 		openAI409ControlsDigest(body) != openAI409ControlsDigest(r.replaySource) {
-		return ctx, nil, openAIAgentRecoveryRefusal(ctx, "input_integrity")
+		if openAIAgentPinnedRetryFromContext(ctx) != nil || r.previousResponseID != "" {
+			return ctx, nil, openAIAgentRecoveryRefusal(ctx, "input_integrity")
+		}
+		// Do not replace current input with an older snapshot or publish it.
+		private := *r
+		private.disallowLearning = true
+		private.delivery = nil
+		return context.WithValue(ctx, openAIAgentRecoveryContextKey{}, &private), body, nil
 	}
 	stripNamespaces := clientHTTP && !r.disallowLearning && !account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIResponsesFlattenNamespacesEnabled()
 	projected, err := s.projectOpenAIAgentAccountReplayWithNamespacePolicy(ctx, account, r.replaySource, "http", stripNamespaces)
@@ -165,7 +172,7 @@ func (s *OpenAIGatewayService) projectOpenAIAgentAccountReplayWithNamespacePolic
 	projected = s.normalizeRequestTimezone(ctx, account, projected, transport)
 	// Account projections must preserve the complete identity of every opaque item.
 	if !slices.Equal(openAIAgentRecoveryItemDigests(source), openAIAgentRecoveryItemDigests(projected)) {
-		return nil, openAIAgentRecoveryRefusal(ctx, "input_integrity")
+		return append([]byte(nil), source...), nil
 	}
 	return projected, nil
 }

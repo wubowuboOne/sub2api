@@ -19,12 +19,13 @@ import (
 
 func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		status       int
-		credentials  map[string]any
-		wantError    int
-		wantTemp     int
-		wantFailover bool
+		name            string
+		status          int
+		credentials     map[string]any
+		wantError       int
+		wantTemp        int
+		wantFailover    bool
+		wantSameAccount bool
 		// Non-failover client-facing expectations. Zero values default to
 		// tc.status and the sanitized upstream message ("Service moved").
 		wantClientStatus int
@@ -47,7 +48,7 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 				"custom_error_codes_enabled":   true,
 				"custom_error_codes":           []any{float64(http.StatusGone)},
 			},
-			wantError: 1, wantFailover: true,
+			wantSameAccount: true, wantFailover: true,
 		},
 		{
 			name: "pool temporary gone", status: http.StatusGone,
@@ -62,7 +63,7 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 					"duration_minutes": float64(10),
 				}},
 			},
-			wantTemp: 1, wantFailover: true,
+			wantSameAccount: true, wantFailover: true,
 		},
 		{
 			name: "unconfigured gone", status: http.StatusGone,
@@ -126,7 +127,7 @@ func TestAnthropicCompatAccountErrorPolicy(t *testing.T) {
 					if tc.wantFailover {
 						require.ErrorAs(t, err, &failoverErr)
 						require.Equal(t, tc.status, failoverErr.StatusCode)
-						require.False(t, failoverErr.RetryableOnSameAccount)
+						require.Equal(t, tc.wantSameAccount, failoverErr.RetryableOnSameAccount)
 						require.False(t, c.Writer.Written(), "leave the response available for the handler to try another account")
 						require.Empty(t, rec.Body.String())
 					} else {

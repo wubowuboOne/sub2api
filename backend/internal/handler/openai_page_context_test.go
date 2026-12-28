@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func TestApplyCodexLegacyContextBeforeFunctionCallOutputValidation(t *testing.T)
 	require.False(t, c.Writer.Written())
 
 	// A real tool result has a call_id and is never admitted as ambient context.
-	realOutput := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"function_call_output","namespace":"agent","name":"goal_objective","call_id":"call_real","output":"tool result"}]}`)
+	realOutput := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"function_call","name":"goal_objective","call_id":"call_real","arguments":"{}"},{"type":"function_call_output","namespace":"agent","name":"goal_objective","call_id":"call_real","output":"tool result"}]}`)
 	realCtx := apicompat.WithCodexLegacyContextSource(context.Background(), realOutput)
 	unchanged, changed := apicompat.ApplyCodexLegacyContext(realCtx, realOutput)
 	require.False(t, changed)
@@ -51,6 +52,14 @@ func TestApplyCodexLegacyContextBeforeFunctionCallOutputValidation(t *testing.T)
 	c, _ = gin.CreateTestContext(w)
 	require.True(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, unchanged, zap.NewNop()))
 	require.False(t, c.Writer.Written())
+
+	orphan := []byte(`{"model":"gpt-6.3-astra","input":[` + gjson.GetBytes(realOutput, "input.1").Raw + `]}`)
+	orphanCtx := apicompat.WithCodexLegacyContextSource(context.Background(), orphan)
+	unpaired, changed := apicompat.ApplyCodexLegacyContext(orphanCtx, orphan)
+	require.False(t, changed)
+	require.Equal(t, orphan, unpaired)
+	require.False(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, unpaired, zap.NewNop()))
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestNormalizeCodexPageContextFirstMessage(t *testing.T) {

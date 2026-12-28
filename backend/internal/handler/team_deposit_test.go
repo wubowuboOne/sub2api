@@ -166,6 +166,7 @@ func TestTeamDepositRecordsPersonalEstimateWithoutBindingIt(t *testing.T) {
 	ctx, done := r.begin(t)
 	cfg := &config.Config{}
 	cfg.Billing.InflightReservation.Enabled = true
+	cfg.Billing.InflightReservation.ReserveEstimates = true
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	key := &service.APIKey{ID: 9, UserID: 11, User: &service.User{ID: 11}}

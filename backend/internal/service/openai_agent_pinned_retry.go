@@ -99,10 +99,12 @@ func openAIAgentRetryBodyDigest(req *http.Request) ([32]byte, error) {
 
 func (s *OpenAIGatewayService) openAIAgentPinnedRetryRequest(ctx context.Context, c *gin.Context, account *Account, status int) *openAIAgentRecoveryRequest {
 	r := openAIAgentRecoveryFromContext(ctx)
+	owned502 := status == http.StatusBadGateway && OpenAIAgentOwnedToolResultContinuation(ctx) &&
+		account != nil && r.owner.accountID == account.ID && r.previousResponseID == "" && !r.nativeCompaction
 	if ctx.Err() != nil || isControlledExperiment(ctx) || c == nil || c.Request == nil || c.Request.Context().Err() != nil ||
 		s == nil || s.accountRepo == nil || account == nil || account.Platform != PlatformOpenAI ||
 		!account.IsPoolMode() || account.GetPoolModeRetryCount() <= 0 || !account.IsPoolModeRetryableStatus(status) ||
-		r == nil || (!r.disableOwnerBinding && r.releasedOwnerID <= 0) || len(r.items) == 0 || r.omittedHistory || r.omitted400History || r.disallowLearning || r.delivery == nil ||
+		r == nil || (!r.disableOwnerBinding && r.releasedOwnerID <= 0 && !owned502) || len(r.items) == 0 || r.omittedHistory || r.omitted400History || r.disallowLearning || r.delivery == nil ||
 		IsResponseCommitted(c) || openAIStreamClientOutputStarted(c, false) {
 		return nil
 	}

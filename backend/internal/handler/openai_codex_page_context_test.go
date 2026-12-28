@@ -84,7 +84,12 @@ func TestOpenAIResponsesCodexPageContextPreservesNativeInput(t *testing.T) {
 				require.Equal(t, http.StatusOK, w.Code, "%s; upstream error: %s", w.Body.String(), c.GetString(service.OpsUpstreamErrorMessageKey))
 				require.NotEmpty(t, upstream.body)
 				wantInput := "[" + codexPageContextInput + `,{"role":"user","content":"hello"}]`
-				if accountType == service.AccountTypeOAuth {
+				if accountType == service.AccountTypeAPIKey {
+					// The HTTP API key adapter must not forward orphan tool outputs.
+					wantInput = `[{"type":"message","role":"user","content":[{"type":"input_text","text":"<external_codex_apps_open_page>\n{\"page_id\":null}\n</external_codex_apps_open_page>"}]},` +
+						`{"type":"message","role":"user","content":[{"type":"input_text","text":"<external_codex_apps_selected_page_part_1_of_1>\nCompanion Page snapshot part 1 of 1:\n{\"page_id\":null,\"document_view\":null}\n</external_codex_apps_selected_page_part_1_of_1>"}]},` +
+						`{"role":"user","content":"hello"}]`
+				} else {
 					// OAuth keeps its existing removal of private message metadata.
 					// The independent context fields and item order still survive.
 					var err error
@@ -310,7 +315,11 @@ func TestOpenAIResponsesAgentContextAfterCompaction(t *testing.T) {
 				}
 				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 				require.Equal(t, 1, upstream.sends)
-				require.JSONEq(t, gjson.Get(body, "input").Raw, gjson.GetBytes(upstream.body, "input").Raw)
+				want := gjson.Get(body, "input").Raw
+				if accountType == service.AccountTypeAPIKey {
+					want = strings.Replace(want, ide, `{"type":"message","role":"user","content":[{"type":"input_text","text":"<external_ide_context>sample active file</external_ide_context>"}]}`, 1)
+				}
+				require.JSONEq(t, want, gjson.GetBytes(upstream.body, "input").Raw)
 			})
 		}
 	}
