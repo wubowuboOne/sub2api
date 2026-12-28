@@ -1285,7 +1285,7 @@ func getOpenAIReasoningEffortFromReqBody(reqBody map[string]any, requestedModel 
 		}
 	}
 
-	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesEffort(requestedModel)); effort != "" {
+	if effort := latestResponsesInputEffortFromMap(reqBody, recognizedResponsesUsageEffort(requestedModel)); effort != "" {
 		return normalizeOpenAIUsageReasoningEffort(effort, requestedModel), true
 	}
 
@@ -2335,7 +2335,7 @@ func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidate
 	if model == "" {
 		model = view.Model
 	}
-	if _, inputEffort := latestResponsesInputEffort(view.body, recognizedResponsesEffort(model)); inputEffort != "" {
+	if _, inputEffort := latestResponsesInputEffort(view.body, recognizedResponsesUsageEffort(model)); inputEffort != "" {
 		normalized := normalizeOpenAIUsageReasoningEffort(inputEffort, model)
 		if normalized == "" {
 			return nil
@@ -2374,7 +2374,7 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	if _, inputEffort := latestResponsesInputEffort(body, recognizedResponsesEffort(model)); inputEffort != "" {
+	if _, inputEffort := latestResponsesInputEffort(body, recognizedResponsesUsageEffort(model)); inputEffort != "" {
 		normalized := normalizeOpenAIUsageReasoningEffort(inputEffort, model)
 		if normalized == "" {
 			return nil
@@ -2408,6 +2408,17 @@ const responsesConfigurationUpdate = "configuration_update"
 
 // The policy and forwarded usage must select the same turn. A trailing unknown
 // update cannot hide a recognized effort. Requested usage keeps the raw choice.
+// A group can map disabled, but it is not a metered effort. An unknown
+// update must not hide the previous valid level on non-persistent models.
+func recognizedResponsesUsageEffort(model string) func(string) bool {
+	return func(effort string) bool {
+		if strings.EqualFold(strings.TrimSpace(effort), "disabled") {
+			return isGPT63PersistentEffort(model, effort)
+		}
+		return normalizeReasoningEffortMappingSource(effort) != ""
+	}
+}
+
 func recognizedResponsesEffort(model string) func(string) bool {
 	return func(effort string) bool {
 		return normalizeReasoningEffortMappingSource(effort) != "" || isGPT63PersistentEffort(model, effort)
@@ -2582,6 +2593,10 @@ func evaluateRequestedReasoningEffort(
 	}
 
 	if outputConfigEffort != "" {
+		// An Anthropic output_config value is not an OpenAI persistent marker.
+		if strings.EqualFold(outputConfigEffort, "disabled") {
+			return nil, pendingPersistent
+		}
 		return optionalTrimmedStringPtr(normalizeReasoningEffortMappingSource(outputConfigEffort)), pendingPersistent
 	}
 
