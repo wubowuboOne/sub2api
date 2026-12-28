@@ -1603,6 +1603,13 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	}
 	finishReadErr := func(err error) (*OpenAIForwardResult, error) {
 		handleScanErr(err)
+		// The generic pre-content failover must honor the same finality guards
+		// as the configured retry stage, including an upstream phase timeout.
+		if !openAIStreamClientOutputStarted(c, clientOutputStarted) &&
+			(IsResponseCommitted(c) || clientDisconnected || openAIStreamClientCanceled(c) ||
+				(resp.Request != nil && resp.Request.Context().Err() != nil)) {
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+		}
 		if failover := s.openAIRetryLineLimitError(c, account, requestID, err, clientDisconnected, clientOutputStarted); failover != nil {
 			return resultWithUsage(), failover
 		}

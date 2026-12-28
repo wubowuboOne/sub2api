@@ -2428,7 +2428,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 	// valid JSON so model rewriting and usage extraction still run normally.
 	upstreamIsEventStream := isEventStreamResponse(resp.Header)
 	if upstreamIsEventStream && !gjson.ValidBytes(body) {
-		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		return s.handleSSEToJSONWithOptions(resp, c, account, body, originalModel, mappedModel, opts)
 	}
 	// bodyLooksLikeSSE is a line-level heuristic: real SSE framing requires
 	// "data:"/"event:" field names at the very start of a physical line. A
