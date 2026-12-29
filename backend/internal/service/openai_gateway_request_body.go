@@ -2010,6 +2010,10 @@ func normalizeOpenAIResponsesWebSocketCompatibilityBody(body []byte, account *Ac
 	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{ResponsesLite: responsesLite, WebSocket: true})
 }
 
+func normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(cfg *config.Config, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesCompatibilityBodyWithOptions(body, account, openAIResponsesCompatibilityOptions{Config: cfg, ResponsesLite: responsesLite, WebSocket: true})
+}
+
 func (s *OpenAIGatewayService) normalizeOpenAIWSCompatibilityBody(ctx context.Context, body []byte, account *Account, responsesLite bool) ([]byte, bool, error) {
 	original := body
 	if gjson.GetBytes(body, "type").Str == "session.update" {
