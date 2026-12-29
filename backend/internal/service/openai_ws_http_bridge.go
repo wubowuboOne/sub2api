@@ -936,7 +936,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		clientError := buildOpenAIWSHTTPBridgeErrorEvent(resp.StatusCode, upstreamMsg)
 		_, _, safeOwnerLimit := OpenAIUpstreamRecoveryRateLimit(resp.StatusCode, respBody)
-		if preserveAgentHistory || safeOwnerLimit {
+		if preserveAgentHistory || safeOwnerLimit || gjson.GetBytes(respBody, "error.code").String() == "model_not_found" || gjson.GetBytes(respBody, "error.code").String() == "insufficient_quota" {
 			clientError = buildOpenAIWSHTTPBridgeErrorEvent(resp.StatusCode, upstreamMsg, respBody)
 		}
 		if writeErr := writeClientMessage(clientError); writeErr == nil {
@@ -1417,6 +1417,16 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		return resultWithUsage(), errors.New(bareErrorMessage)
 	}
+	reportIncomplete := func() {
+		if clientDisconnected || !wroteDownstream || upstreamTerminalEvent != "" {
+			return
+		}
+		upstreamTerminalEvent = "response.failed"
+		frame := buildOpenAIWSHTTPBridgeFailedEvent(responseID, originalModel, createdAtStamper.Value(), []byte(`{"error":{"code":"`+OpenAIWSSSEIncompleteCode+`","type":"upstream_error"}}`), "Upstream stream ended before completion")
+		if writeClientMessage(frame) == nil {
+			markOpenAIWSClientVisibleFailure(c, "response.failed", frame)
+		}
+	}
 	if err := scanner.Err(); err != nil {
 		streamErr := fmt.Errorf("read upstream http bridge stream: %w", err)
 		if upstreamCtx.Err() != nil {
@@ -1431,6 +1441,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if !strictSession && turn == 1 && !clientDisconnected && !wroteDownstream {
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, streamErr, true)
 		}
+		reportIncomplete()
 		return resultWithUsage(), streamErr
 	}
 	terminalErr := errors.New("upstream http bridge stream ended before terminal event")
@@ -1440,6 +1451,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if !strictSession && turn == 1 && !clientDisconnected && !wroteDownstream {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, terminalErr, true)
 	}
+	reportIncomplete()
 	return resultWithUsage(), terminalErr
 }
 
