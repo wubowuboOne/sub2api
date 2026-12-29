@@ -950,7 +950,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 				shouldFailover = openAIStreamErrorEventShouldFailover(payload, message)
 			}
 		}
-		if shouldFailover || openAIConfiguredEncryptedContentRetry(account, 0, payload) {
+		if shouldFailover || openAIConfiguredEncryptedContentRetry(account, 0, payload) || openAIStreamConfiguredStatusRetry(account, payload, message) {
 			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
 		}
 		if !MarkClaudeSafeguardErrorForAccount(c, account, http.StatusOK, payload, nil, originalModel, billingModel, upstreamModel) {

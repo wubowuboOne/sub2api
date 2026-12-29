@@ -31,6 +31,16 @@ func openAIStreamConfiguredRetryEnabled(account *Account) bool {
 	return false
 }
 
+// Configured status retries must also apply to semantic failures delivered
+// inside an HTTP 200 SSE stream, where the HTTP response itself has no 502.
+func openAIStreamConfiguredStatusRetry(account *Account, payload []byte, message string) bool {
+	if !openAIStreamConfiguredRetryEnabled(account) || account.Type != AccountTypeAPIKey ||
+		isOpenAIStreamDeterministicClientError(payload, message) {
+		return false
+	}
+	return account.IsPoolModeRetryableStatus(openAIStreamFailureStatus(payload, message))
+}
+
 // Only configured pool streams defer these events, until answer output or a
 // successful terminal. Tool-only success releases the complete tool call then,
 // so a failed attempt cannot cause a client to execute a discarded tool call.
@@ -94,8 +104,9 @@ func OpenAIStreamRetryAccountID(ctx context.Context) int64 {
 func openAIStreamAllowsRetryAfterOutput(c *gin.Context, account *Account, payload []byte, message string, disconnected bool) bool {
 	if disconnected || c == nil || c.Request == nil || c.Request.Context().Err() != nil ||
 		OpenAIImageGenerationIntentFromContext(c.Request.Context()) ||
-		!openAIStreamConfiguredRetryEnabled(account) || account.Type != AccountTypeAPIKey || IsResponseCommitted(c) || openAIStreamClientOutputStarted(c, false) ||
-		!account.IsPoolModeRetryableStatus(openAIStreamFailedEventSemanticStatus(payload, message)) {
+		!openAIStreamConfiguredRetryEnabled(account) || account.Type != AccountTypeAPIKey ||
+		!account.IsPoolModeRetryableStatus(openAIStreamFailedEventSemanticStatus(payload, message)) ||
+		isOpenAIStreamDeterministicClientError(payload, message) {
 		return false
 	}
 	return true

@@ -3319,6 +3319,13 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 					}
 				}
 				safeguardHit := !cyberHit && isClaudeSafeguardForAccount(account, http.StatusOK, dataBytes, originalModel, mappedModel)
+				if outputStarted && !cyberHit {
+					if retry := s.openAIStreamRetryAfterOutputError(c, account, true, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header, clientDisconnected); retry != nil {
+						sawFailedEvent = true
+						streamEarlyErr = retry
+						return
+					}
+				}
 				if !outputStarted {
 					shouldFailover := false
 					if !cyberHit && !safeguardHit && !mediaStreamReplayBlocked(ctx, usage, semanticOutputSeen) {
@@ -3327,7 +3334,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 						} else {
 							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
 						}
-						shouldFailover = shouldFailover || (!clientDisconnected && ctx.Err() == nil && openAIConfiguredEncryptedContentRetry(account, 0, dataBytes))
+						shouldFailover = shouldFailover || (!clientDisconnected && ctx.Err() == nil && openAIConfiguredEncryptedContentRetry(account, 0, dataBytes)) || openAIStreamConfiguredStatusRetry(account, dataBytes, failedMessage)
 					}
 					if shouldFailover {
 						return resultWithUsage(),

@@ -892,7 +892,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 						} else {
 							shouldFailover = openAIStreamFailedEventShouldFailover(dataBytes, failedMessage)
 						}
-						shouldFailover = shouldFailover || configuredEncryptedRetry
+						shouldFailover = shouldFailover || configuredEncryptedRetry || openAIStreamConfiguredStatusRetry(account, dataBytes, failedMessage)
 					}
 					if account != nil && account.IsGrok() && isGrokContentPolicyRejection(http.StatusForbidden, dataBytes) {
 						shouldFailover = false
