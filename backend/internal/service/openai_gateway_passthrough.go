@@ -3322,8 +3322,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 				if outputStarted && !cyberHit {
 					if retry := s.openAIStreamRetryAfterOutputError(c, account, true, upstreamRequestID, dataBytes, failedMessage, mappedModel, resp.Header, clientDisconnected); retry != nil {
 						sawFailedEvent = true
-						streamEarlyErr = retry
-						return
+						return resultWithUsage(), retry
 					}
 				}
 				if !outputStarted {
