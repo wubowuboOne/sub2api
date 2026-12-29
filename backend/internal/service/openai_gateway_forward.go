@@ -2053,6 +2053,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		defer func() { _ = resp.Body.Close() }()
 
+		s.adaptNativeCompactResponse(c, account, resp, reqStream)
 		if mapping, ok := openAIResponsesClientToolMapping(c); (ok || len(execScopes) > 0) && isEventStreamResponse(resp.Header) {
 			maxLineSize := defaultMaxLineSize
 			if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {

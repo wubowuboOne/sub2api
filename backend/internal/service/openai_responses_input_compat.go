@@ -52,7 +52,7 @@ func sanitizeOpenAIResponsesOrphanToolOutputs(reqBody map[string]any, input []an
 		itemType := strings.TrimSpace(firstNonEmptyString(item["type"]))
 		// The HTTP validator also accepts a real result whose invocation was
 		// compacted out of input. Only a preceding opaque history can cover it.
-		if itemType == "compaction" && firstCompaction == len(input) && firstNonEmptyString(item["encrypted_content"]) != "" {
+		if isResponsesCompactionItemType(itemType) && firstCompaction == len(input) && firstNonEmptyString(item["encrypted_content"]) != "" {
 			firstCompaction = index
 			continue
 		}

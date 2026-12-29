@@ -129,6 +129,8 @@ func TestBuildOpenAISelfContainedRetryBody(t *testing.T) {
 		retry bool
 	}{
 		{"encrypted history", accountBoundHistoryRequest("", ""), true},
+		{"no safe stream edits", `{"stream":true,"input":[{"type":"compaction","encrypted_content":"opaque"},{"type":"message","role":"user","content":"continue"}]}`, false},
+		{"stream checkpoint file", `{"stream":true,"input":[{"type":"compaction","id":"cmp_one","encrypted_content":"opaque","file_id":"f1"},{"type":"message","role":"user","content":"continue"}]}`, false},
 		{"empty references", accountBoundHistoryRequest(`,"previous_response_id":"","conversation":null,"tools":[{"type":"code_interpreter","container":{"type":"auto","file_ids":[]}}]`, ""), true},
 		{"tool schema property named file_id", accountBoundHistoryRequest(`,"tools":[{"type":"function","name":"read","parameters":{"type":"object","properties":{"file_id":{"type":"string"}}}}]`, ""), true},
 		{"previous_response_id", accountBoundHistoryRequest(`,"previous_response_id":"resp_1"`, ""), false},
@@ -152,6 +154,26 @@ func TestBuildOpenAISelfContainedRetryBody(t *testing.T) {
 				require.NotContains(t, string(retryBody), "encrypted_content")
 			}
 		})
+	}
+}
+
+func TestOpenAIAccountBoundHistoryKeepsStreamCheckpoint(t *testing.T) {
+	for _, kind := range []string{"compaction", "compaction_summary"} {
+		for _, pass := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/pass=%t", kind, pass), func(t *testing.T) {
+				body := strings.Replace(accountBoundHistoryRequest("", ""), `"stream":false`, `"stream":true`, 1)
+				body = strings.Replace(body, `"type":"compaction"`, `"type":"`+kind+`"`, 1)
+				ok := accountBoundHistoryResponse(200, "data: "+`{"type":"response.completed","response":{"id":"resp_retry","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":8,"output_tokens":1,"total_tokens":9}}}`+"\n\n")
+				ok.Header.Set("Content-Type", "text/event-stream")
+				u, rec, err := forwardAccountBoundHistory(t, pass, body, accountBoundHistoryResponse(400, accountBoundHistoryUpstreamBody), ok)
+				require.NoError(t, err, rec.Body.String())
+				require.Len(t, u.bodies, 2)
+				require.Equal(t, kind, gjson.GetBytes(u.bodies[1], "input.0.type").Str)
+				require.Equal(t, "cipher-compaction", gjson.GetBytes(u.bodies[1], "input.0.encrypted_content").Str)
+				require.NotContains(t, string(u.bodies[1]), "cipher-reasoning")
+				require.Contains(t, string(u.bodies[1]), "result")
+			})
+		}
 	}
 }
 

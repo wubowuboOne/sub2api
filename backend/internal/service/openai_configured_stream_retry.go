@@ -60,7 +60,7 @@ func openAIStreamDefersProgressForRetry(data, eventType string) bool {
 	switch eventType {
 	case "response.output_item.added", "response.output_item.done":
 		switch gjson.Get(data, "item.type").String() {
-		case "reasoning", "compaction", "function_call", "custom_tool_call",
+		case "reasoning", "compaction", "compaction_summary", "function_call", "custom_tool_call",
 			"web_search_call", "file_search_call", "code_interpreter_call",
 			"computer_call", "mcp_call", "mcp_list_tools", "mcp_approval_request":
 			return true

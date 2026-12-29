@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 )
@@ -21,12 +22,13 @@ func isOpenAIAccountBoundHistoryError(statusCode int, body []byte) bool {
 }
 
 // buildOpenAISelfContainedRetryBody removes the account-bound parts of input that
-// can be dropped without leaving a dangling reference: reasoning items, encrypted
-// compaction items, and the server-issued ids of plain messages and tool calls
-// (a tool call id may otherwise still demand its dropped reasoning item).
+// can be dropped without leaving a dangling reference. On streaming turns
+// a checkpoint may be the only history. Keep its opaque payload on this
+// same-account retry; only the item ID and dispensable reasoning can go.
+// Leave the legacy non-streaming recovery policy unchanged.
 //
 // It reports false, meaning the request must not be retried, when nothing
-// encrypted was removed or when the remainder still needs the original account:
+// can be changed or when the remainder still needs the original account:
 // previous_response_id, conversation, item_reference, file or container
 // references, or ciphertext nested inside other items. Removing those would
 // silently drop content the customer sent, or orphan a tool result.
@@ -45,7 +47,8 @@ func buildOpenAISelfContainedRetryBody(body []byte) ([]byte, bool, error) {
 	}
 
 	kept := make([]any, 0, len(input))
-	removedCiphertext := false
+	stream, _ := reqBody["stream"].(bool)
+	removedCiphertext, keptCheckpoint, removedID := false, false, false
 	for _, rawItem := range input {
 		item, ok := rawItem.(map[string]any)
 		if !ok {
@@ -59,16 +62,21 @@ func buildOpenAISelfContainedRetryBody(body []byte) ([]byte, bool, error) {
 			removedCiphertext = removedCiphertext || encrypted
 			continue
 		case "compaction", "compaction_summary":
-			if encrypted {
+			if stream && firstNonEmptyString(item["encrypted_content"]) != "" {
+				keptCheckpoint = true
+				removedID = removedID || isNonEmptyOpenAIReference(item["id"])
+				delete(item, "id")
+			} else if encrypted {
 				removedCiphertext = true
 				continue
 			}
 		case "", "message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output":
+			removedID = removedID || isNonEmptyOpenAIReference(item["id"])
 			delete(item, "id")
 		}
 		kept = append(kept, item)
 	}
-	if !removedCiphertext || len(kept) == 0 {
+	if (!removedCiphertext && !(keptCheckpoint && removedID)) || len(kept) == 0 {
 		return nil, false, nil
 	}
 	reqBody["input"] = kept
@@ -88,7 +96,20 @@ func openAIRequestNeedsOriginalAccount(reqBody map[string]any) bool {
 			return true
 		}
 	}
-	return hasOpenAIAccountBoundReference(reqBody["input"]) || hasOpenAIAccountBoundReference(reqBody["tools"])
+	input, _ := reqBody["input"].([]any)
+	for _, raw := range input {
+		// The checkpoint remains on the original route. All other references,
+		// including nested file/container state on that item, still preclude retry.
+		if item, ok := raw.(map[string]any); ok && isResponsesCompactionItemType(firstNonEmptyString(item["type"])) {
+			copyItem := maps.Clone(item)
+			delete(copyItem, "encrypted_content")
+			raw = copyItem
+		}
+		if hasOpenAIAccountBoundReference(raw) {
+			return true
+		}
+	}
+	return hasOpenAIAccountBoundReference(reqBody["tools"])
 }
 
 // hasOpenAIAccountBoundReference errs toward true: a false positive only means

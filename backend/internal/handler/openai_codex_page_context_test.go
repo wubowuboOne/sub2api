@@ -294,6 +294,8 @@ func TestOpenAIResponsesAgentContextAfterCompaction(t *testing.T) {
 		}{
 			{"context_only", compact + "," + ide, ""},
 			{"mixed", compact + "," + result + "," + ide, ""},
+			{"summary_alias", strings.Replace(compact, "compaction", "compaction_summary", 1) + "," + result + "," + ide, ""},
+			{"plaintext_summary", `{"type":"compaction_summary","summary":"text"},` + result, "requires item_reference"},
 			{"missing_id", compact + "," + ide + "," + missing, "requires call_id"},
 			{"before_compaction", result + "," + compact + "," + ide, "requires item_reference"},
 			{"unreferenced", ide + "," + result, "requires item_reference"},

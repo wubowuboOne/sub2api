@@ -3054,7 +3054,7 @@ func hasCompactionContextForUnreferencedCallOutputs(body []byte) bool {
 		}
 		itemType := strings.TrimSpace(item.Get("type").String())
 		switch itemType {
-		case "compaction":
+		case "compaction", "compaction_summary":
 			if encrypted := item.Get("encrypted_content"); encrypted.Type == gjson.String && strings.TrimSpace(encrypted.Str) != "" {
 				compactionSeen = true
 			}

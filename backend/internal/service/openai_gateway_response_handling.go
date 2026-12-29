@@ -978,7 +978,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					streamOutputAccumulator.ProcessEvent(&streamEvent)
 				}
 			}
-			if !isPureDelta {
+			// A short native terminal may be the only copy of the checkpoint.
+			if !isPureDelta && !preserveNativeCompactTerminal(c, account, eventType, dataBytes) {
 				if normalizedData, normalized := normalizeResponsesStreamingTerminalOutput(dataBytes, streamOutputAccumulator, streamDoneItems, streamImageOutputs); normalized {
 					dataBytes = normalizedData
 					data = string(normalizedData)

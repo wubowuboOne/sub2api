@@ -559,6 +559,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			return nil, s.handleErrorResponsePassthrough(ctx, resp, c, account, body, probeBody)
 		}
 
+		s.adaptNativeCompactResponse(c, account, resp, reqStream)
 		if mapping, ok := openAIResponsesClientToolMapping(c); (ok || len(execScopes) > 0) && isEventStreamResponse(resp.Header) {
 			maxLineSize := defaultMaxLineSize
 			if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
@@ -1551,7 +1552,7 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 			return itemDone || item.Get("arguments").String() != ""
 		case "custom_tool_call":
 			return itemDone || item.Get("input").String() != ""
-		case "compaction":
+		case "compaction", "compaction_summary":
 			encrypted := item.Get("encrypted_content")
 			if encrypted.Exists() && encrypted.Type != gjson.String && encrypted.Type != gjson.Null {
 				return true
@@ -1644,7 +1645,7 @@ func openAIStreamDataIsOpaquePreamble(data, eventType string) bool {
 	}
 	item := gjson.GetBytes(payload, "item")
 	switch strings.TrimSpace(item.Get("type").String()) {
-	case "reasoning", "compaction":
+	case "reasoning", "compaction", "compaction_summary":
 	default:
 		return false
 	}

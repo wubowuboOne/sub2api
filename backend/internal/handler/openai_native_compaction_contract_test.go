@@ -20,9 +20,10 @@ import (
 
 type nativeCompactFixture struct {
 	service.HTTPUpstream
-	reply  string
-	ids    []int64
-	bodies [][]byte
+	reply       string
+	contentType string
+	ids         []int64
+	bodies      [][]byte
 }
 
 func (u *nativeCompactFixture) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
@@ -32,11 +33,16 @@ func (u *nativeCompactFixture) Do(req *http.Request, _ string, id int64, _ int) 
 	}
 	u.ids = append(u.ids, id)
 	u.bodies = append(u.bodies, b)
-	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(u.reply))}, nil
+	contentType := u.contentType
+	if contentType == "" {
+		contentType = "text/event-stream"
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{contentType}}, Body: io.NopCloser(strings.NewReader(u.reply))}, nil
 }
 
 func TestNativeCompactionContractHTTP(t *testing.T) {
 	const cmp = `{"type":"compaction","id":"cmp_fixture","encrypted_content":"opaque-fixture"}`
+	const alias = `{"type":"compaction_summary","id":"cmp_fixture","encrypted_content":"opaque-fixture","vendor":5}`
 	const summary = `{"type":"compaction_summary","summary":"resume here"}`
 	const msg = `{"type":"message","id":"msg_echo","role":"assistant","content":[{"type":"output_text","text":"OK"}]}`
 	const user = `{"type":"message","role":"user","content":"track fixture-724"}`
@@ -59,6 +65,9 @@ func TestNativeCompactionContractHTTP(t *testing.T) {
 
 	const function = `{"type":"function_call","name":"exec","id":"fc_1","call_id":"call_1","arguments":"{\"input\":\"const r = 7; text(r);\"}"}`
 	valid := evt(0, cmp) + terminal(cmp)
+	jsonReply := gjson.Get(strings.TrimSpace(strings.SplitN(terminal(alias), "data: ", 2)[1]), "response").Raw
+	added := strings.ReplaceAll(evt(3, alias), "output_item.done", "output_item.added")
+	multiline := strings.ReplaceAll(strings.Replace(terminal(alias), `"output":[`, "\"output\":[\ndata: ", 1), "\n", "\r\n")
 	ok := evt(0, msg) + terminal(msg)
 	compact := user + "," + agent + "," + trigger
 	for _, accountType := range []string{service.AccountTypeOAuth, service.AccountTypeAPIKey} {
@@ -69,6 +78,15 @@ func TestNativeCompactionContractHTTP(t *testing.T) {
 				want     string
 			}{
 				{"valid", compact, valid, "compact"},
+				{"added_only", compact, added + terminal(""), "alias"},
+				{"added_and_terminal", compact, added + terminal(alias), "alias"},
+				{"added_placeholder", compact, strings.Replace(added, alias, `{"type":"compaction_summary","id":"cmp_fixture"}`, 1) + terminal(alias), "alias"},
+				{"alias_done", compact, evt(0, alias) + terminal(alias), "alias"},
+				{"alias_multiline", compact, multiline, "alias"},
+				{"json", compact, jsonReply, "alias"},
+				{"wrapped_json", compact, `{"data":` + jsonReply + `}`, "alias"},
+				{"flattened_done", compact, "data: " + strings.Replace(jsonReply, "{", `{"type":"response.done",`, 1) + "\n\n", "alias"},
+				{"ordinary_terminal", cmp + "," + user, terminal(cmp), "untouched"},
 				{"compact_ok", compact, ok, "ordinary"},
 				{"plaintext_summary", compact, terminal(summary), "summary"},
 				{"conflicting_ids", compact, evt(0, cmp) + terminal(strings.Replace(cmp, "cmp_fixture", "cmp_other", 1)), "conflict"},
@@ -82,8 +100,14 @@ func TestNativeCompactionContractHTTP(t *testing.T) {
 			} {
 				t.Run(fmt.Sprintf("%s/passthrough=%t/%s", accountType, pass, tc.name), func(t *testing.T) {
 					u := &nativeCompactFixture{reply: tc.reply}
+					if strings.HasPrefix(tc.reply, "{") {
+						u.contentType = "application/json"
+					}
 					h := newOpenAIResponsesFailoverTestHandler(t, u, service.Account{ID: 1, Platform: service.PlatformOpenAI, Type: accountType, Status: service.StatusActive, Schedulable: true, Credentials: map[string]any{"api_key": "synthetic", "access_token": "synthetic"}, Extra: map[string]any{"openai_passthrough": pass, "openai_responses_supported": true}})
-					model := "gpt-6.2-sol"
+					model := "gpt-6.3-astra"
+					if tc.want == "exec" || tc.name == "valid" {
+						model = "gpt-6.2-sol"
+					}
 					b := `{"model":"` + model + `","store":false,"stream":true,"instructions":"finish the task","reasoning":{"effort":"high"},"tools":` + tools + `,"input":[` + tc.in + `]}`
 					w := httptest.NewRecorder()
 					c, _ := gin.CreateTestContext(w)
@@ -111,7 +135,14 @@ func TestNativeCompactionContractHTTP(t *testing.T) {
 						switch gjson.Get(data, "type").String() {
 						case "response.output_item.done":
 							done = gjson.Get(data, "item")
-							if done.Get("type").String() == "compaction" {
+							if done.Get("type").String() == "compaction" || done.Get("type").String() == "compaction_summary" {
+								require.False(t, final.Exists(), "checkpoint must precede completion")
+								if strings.HasPrefix(tc.name, "added_") {
+									require.Equal(t, int64(3), gjson.Get(data, "output_index").Int())
+								}
+								if tc.name == "shorter_terminal" {
+									require.Equal(t, int64(2), gjson.Get(data, "output_index").Int())
+								}
 								checkpoints++
 								require.Equal(t, "opaque-fixture", done.Get("encrypted_content").String())
 							}
@@ -127,26 +158,30 @@ func TestNativeCompactionContractHTTP(t *testing.T) {
 					case "done_only":
 						require.Equal(t, 1, checkpoints)
 						require.JSONEq(t, "["+msg+"]", final.Get("output").Raw)
-					case "terminal_only":
-						require.Zero(t, checkpoints)
+					case "terminal_only", "shorter":
+						t.Logf("checkpoint_done=%d terminal_has_checkpoint=%t", checkpoints, final.Get(`output.#(type=="compaction").encrypted_content`).Exists())
+						require.Equal(t, 1, checkpoints)
 						require.JSONEq(t, "["+cmp+"]", final.Get("output").Raw)
-					case "shorter":
-						// Upstream only rebuilds short terminals in normal forwarding.
+					case "alias":
+						require.Equal(t, 1, checkpoints, w.Body.String())
+						require.Equal(t, "resp_probe", final.Get("id").String())
+						require.JSONEq(t, alias, done.Raw)
+						require.JSONEq(t, alias, final.Get("output.0").Raw)
+					case "untouched":
 						require.Zero(t, checkpoints)
-						if pass {
-							require.JSONEq(t, "["+cmp+"]", final.Get("output").Raw)
-						} else {
-							require.JSONEq(t, "["+rs+","+msg+"]", final.Get("output").Raw)
-						}
+						require.JSONEq(t, cmp, final.Get("output.0").Raw)
 					case "ordinary":
 						require.Equal(t, "OK", final.Get("output.0.content.0.text").String())
 						require.Zero(t, checkpoints)
 					case "summary":
+						require.Zero(t, checkpoints)
 						require.JSONEq(t, summary, final.Get("output.0").Raw)
 					case "conflict":
+						require.Equal(t, 1, checkpoints)
 						require.Equal(t, "cmp_fixture", done.Get("id").String())
 						require.Equal(t, "cmp_other", final.Get("output.0.id").String())
 					case "multiple":
+						require.Zero(t, checkpoints)
 						require.JSONEq(t, "["+cmp+","+cmp+"]", final.Get("output").Raw)
 					case "exec":
 						for _, call := range []gjson.Result{done, final.Get("output.0")} {
