@@ -1251,10 +1251,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
-			if s.openAILegacyCompatibility() && !isResponseCreate {
+			if !isResponseCreate {
+				agentRecovery.updateSocketHistory(eventType, payload)
 				// A client cancel or session/conversation mutation closes the
 				// replay window, even if it leaves the socket connected.
-				replayHistory.invalidate()
+				if s.openAILegacyCompatibility() {
+					replayHistory.invalidate()
+				}
 			}
 			responseCreateAt := time.Time{}
 			responseFrameAt := time.Time{}
@@ -1310,12 +1313,17 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				payload = filterDeepSeekFrameEnvelope(payload, account, "session")
 			}
 			responsesLite := isResponseCreate && isOpenAIResponsesLiteWebSocketPayload(payload)
+			legacySource := clientPayload
 			if isResponseCreate {
+				if s.openAILegacyCompatibility() {
+					legacySource = replayHistory.legacyModelSwitch(c, account, clientPayload)
+					payload = legacySource
+				}
 				protected := s.preserveOpenAIAgentHistory(payload)
 				if err := deepSeekWSCatalogError(payload, sessionDeepSeekTools, protected, false); err != nil {
 					return payload, nil, err
 				}
-				prepared, err := agentRecovery.prepareReadable(account, payload)
+				prepared, err := agentRecovery.prepareTurn(account, payload, openAIWSSwitchHistory{mode: "passthrough"})
 				if err != nil {
 					return payload, nil, openAIWSAgentRecoveryClose(err)
 				}
@@ -1324,7 +1332,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						return payload, nil, err
 					}
 				}
-				payload = prepared
+				payload = agentRecovery.passthroughWindow(account, prepared)
 				if normalized, compatibilityChanged, normalizeErr := s.normalizeOpenAIWSCompatibilityBody(ctx, payload, account, responsesLite); normalizeErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", normalizeErr)
 				} else if compatibilityChanged {
@@ -1535,7 +1543,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			if acceptedTurn {
 				if s.openAILegacyCompatibility() {
-					replayHistory.begin(clientPayload)
+					replayHistory.begin(legacySource)
 				}
 				pendingAgentSource = clientPayload
 				// The frame is cleared for the upstream write that follows the
@@ -1789,6 +1797,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			AfterClientWrite: func(msgType coderws.MessageType, payload []byte, writeErr error) {
 				if msgType == coderws.MessageText && writeErr == nil {
 					eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+					if s.openAILegacyCompatibility() && ctx.Err() == nil && (eventType == "response.output_item.done" || eventType == "response.completed" || eventType == "response.done") {
+						replayHistory.observe(eventType, restoreCodexToolNamesFromContext(c, payload))
+					}
 					markOpenAIWSClientVisibleFailure(c, eventType, payload, &OpsUpstreamWSFailure{Phase: "upstream_event"})
 				}
 				if msgType == coderws.MessageText && openAIWSPassthroughIsTerminalOutput(payload) {
@@ -1839,7 +1850,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 						failure := s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, payload, message)
 						return newOpenAIWSCurrentTurnFailoverError(failure, replayHistory.retryPayload())
 					}
-					replayHistory.observe(eventType, restoreCodexToolNamesFromContext(c, payload))
 				}
 				regionalMeterObserveUsage(ctx, payload, eventType)
 				if eventType == "response.created" {

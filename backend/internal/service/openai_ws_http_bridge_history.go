@@ -272,6 +272,11 @@ func portableBridgeFrame(raw []byte, model, lastID string, history []json.RawMes
 	if ResponsesWSBridgeReplayItemsBytes(history)+ResponsesWSBridgeReplayItemsBytes(items) > ResponsesWSBridgeHistoryLimit {
 		return nil, NewResponsesWSBridgeHistoryCloseError()
 	}
+	// Portable API-key frames are dispatched before prepareTurn. Compare the
+	// delivered prefix here too, without relaxing portable tool validation.
+	if parent != "" && len(items) >= len(history) && openAIWSDeliveredPrefix(history, items) == len(history) {
+		items = combineOpenAIWSReplayItems(history, items[len(history):])
+	}
 	full, ok := buildOpenAIWSReplayInputSequenceFromItems(history, true, items, exists, true)
 	next, safe, err := buildOpenAIWSCurrentTurnRetryPayload(raw, full, ok, model)
 	if !safe {

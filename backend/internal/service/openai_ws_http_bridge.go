@@ -975,7 +975,10 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		defer func() { budget.overflow = budget.overflow || replayCollector.overflow }()
 	}
 	deliveredOutput := openAIWSHTTPBridgeOutputHistory{reserve: replayCollector.reserve, disabled: replayCollector.disabled}
-	preserveOAuthOutput := account.IsOpenAIOAuth() && openAIWSPlaintextBridgeAccount(account)
+	// A stored parent can continue natively only on its producer. A later
+	// model switch still needs the complete output delivered on this socket.
+	preserveDeliveredOutput := openAIWSPlaintextBridgeAccount(account) && (account.IsOpenAIOAuth() ||
+		(!statefulSession && (gjson.GetBytes(payload, "store").Type == gjson.False || openAIWSAgentRecoveryFromContext(ctx) != nil)))
 	firstEventType := ""
 	lastEventType := ""
 	upstreamTerminalEvent := ""
@@ -1039,7 +1042,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			result.wsReplayInputExists = true
 		}
 		result.wsAccountFailoverReplayInput = replayCollector.AllItems()
-		if preserveOAuthOutput {
+		if preserveDeliveredOutput {
 			// Both continuation and account-failover history must exclude failed,
 			// incomplete and undelivered turns, including disconnect usage drains.
 			result.wsReplayInput = nil
@@ -1206,7 +1209,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stamped, changed := createdAtStamper.Stamp(upstreamMessage, eventType); changed {
 			upstreamMessage = stamped
 		}
-		replayCollector.AddEvent(eventType, upstreamMessage)
+		if !preserveDeliveredOutput {
+			replayCollector.AddEvent(eventType, upstreamMessage)
+		}
 
 		var upstreamEventErr error
 		if officialOpenAIResponses && bareErrorPending && (eventType == "response.completed" || eventType == "response.done") {
@@ -1362,7 +1367,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 					if !isKeepalive {
 						wroteDownstream = true
 					}
-					if preserveOAuthOutput {
+					if preserveDeliveredOutput {
 						deliveredOutput.delivered(message)
 						replayCollector.overflow = replayCollector.overflow || deliveredOutput.overflow
 					}

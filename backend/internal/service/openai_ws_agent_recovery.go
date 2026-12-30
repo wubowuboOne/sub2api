@@ -66,6 +66,7 @@ type openAIWSAgentRecovery struct {
 	completedAccount                 int64
 	completedModel                   string
 	completedBridge                  openAIWSBridgeResponseAnchor
+	continuation                     openAIWSContinuation
 	acceptedHistoryTools             map[string]openAIWSAcceptedToolHistory
 	pendingHistoryTools              map[string]openAIWSAcceptedToolHistory
 	historicalToolIDs                map[[32]byte]struct{}
@@ -102,6 +103,7 @@ func (r *openAIWSAgentRecovery) abort() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	defer func() { r.localHistory = openAIWSLocalHistory{}; r.accountLocalHistory() }()
+	r.continuation.passthrough.clear()
 	if r.finish != nil {
 		r.finish(false)
 		r.finish = nil
@@ -127,6 +129,10 @@ func (r *openAIWSAgentRecovery) readablePrepared() bool {
 // representation. begin validates the original source and actual final bytes;
 // it must not mint a new digest from the builder's possibly changed payload.
 func (r *openAIWSAgentRecovery) prepareReadable(account *Account, source []byte) ([]byte, error) {
+	return r.prepareTurn(account, source, openAIWSSwitchHistory{})
+}
+
+func (r *openAIWSAgentRecovery) prepareTurn(account *Account, source []byte, prior openAIWSSwitchHistory) ([]byte, error) {
 	if r == nil {
 		return source, nil
 	}
@@ -135,7 +141,13 @@ func (r *openAIWSAgentRecovery) prepareReadable(account *Account, source []byte)
 	r.readable = nil
 	r.bridgeSource = nil
 	r.protected = nil
+	r.continuation.replay = nil
+	r.continuation.switchProof = nil
+	r.continuation.projectionFallback = false
 	initial := openAIAgentRecoveryFromContext(r.ctx)
+	if initial != nil && !initial.omittedHistory && !initial.omitted400History {
+		source = r.prepareSwitchLocked(account, source, prior)
+	}
 	ctx, clean, lossy := r.service.PrepareOpenAILossyHistoryRestart(r.ctx, r.c, source, r.session, initialModel(initial, source))
 	// Rebuilding one generation does not turn every later native delta into
 	// complete replay history. A response actually delivered by this manager
@@ -166,7 +178,7 @@ func (r *openAIWSAgentRecovery) prepareReadable(account *Account, source []byte)
 			// or tool builders. Every turn/account starts from its source frame.
 			// begin may refresh owner records, but cannot trust a new input.
 			model := gjson.GetBytes(source, "model").String()
-			if initial != nil {
+			if initial != nil && r.continuation.switchProof == nil {
 				model = initial.model
 			}
 			ctx := r.service.WithOpenAIAgentMessageRecovery(r.ctx, r.c, clean, r.session, model)
@@ -299,6 +311,28 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 		model = initial.model
 	}
 	ctx := r.service.WithOpenAIAgentMessageRecovery(r.ctx, r.c, source, r.session, model)
+	canonical, projectionErr := r.continuationSource(ctx, account, source, payload, mode)
+	projectionFallback := r.continuation.projectionFallback
+	r.continuation.projectionFallback = false
+	if projectionErr != nil {
+		return projectionErr
+	}
+	if projectionFallback {
+		// The projection was only an optimization. Restore the exact client
+		// frame instead of sending a partially rebuilt body or raising a local
+		// format/integrity error.
+		canonical = source
+		if previous := gjson.GetBytes(source, "previous_response_id").String(); previous != "" &&
+			gjson.GetBytes(payload, "previous_response_id").String() != previous {
+			if restored, err := setPreviousResponseIDToRawPayload(payload, previous); err == nil {
+				payload = restored
+			}
+		}
+	}
+	if !bytes.Equal(source, canonical) {
+		source = canonical
+		ctx = r.service.WithOpenAIAgentMessageRecovery(r.ctx, r.c, source, r.session, model)
+	}
 	previousRequest := r.request
 	sourceChanged := false
 	if r.protected != nil {
@@ -487,6 +521,7 @@ func (r *openAIWSAgentRecovery) begin(account *Account, source, payload []byte, 
 		return nil
 	}
 	r.finish = finish
+	r.stageSocketHistoryLocked(account, source, mode)
 	if mode == "http_bridge" {
 		r.pendingHistoryTools = acceptedOpenAIWSToolHistory(source, account, r.request.model)
 	}
@@ -541,10 +576,12 @@ func (r *openAIWSAgentRecovery) write(payload []byte, write func() error) error 
 	}
 	err := write()
 	if err != nil || r.ctx.Err() != nil {
+		r.continuation.passthrough.clear()
 		r.finish(false)
 		r.finish = nil
 		return err
 	}
+	r.continuation.passthrough.delivered(event, payload)
 	if r.localHistory.pending != nil {
 		r.localHistory.outputBytes += len(payload)
 		if r.localHistory.outputBytes > openAIWSLocalHistoryLimit {
@@ -596,6 +633,7 @@ func (r *openAIWSAgentRecovery) write(payload []byte, write func() error) error 
 			cancel()
 		}
 		r.finish(completed)
+		r.continuation.passthrough.finish(completed, responseID)
 		if completed {
 			if r.pendingHistoryTools != nil {
 				// Context can be replaced by an independent task, but an old
@@ -621,6 +659,7 @@ func (r *openAIWSAgentRecovery) write(payload []byte, write func() error) error 
 				r.acceptedHistoryTools = r.pendingHistoryTools
 			}
 			r.completedTurnTools = r.pendingTools
+			r.commitContinuation()
 			r.completedResponse, r.completedAccount, r.completedModel = responseID, request.delivery.binding.accountID, request.model
 			r.completedBridge = openAIWSBridgeResponseAnchor{response: responseID, model: request.model, session: request.session,
 				account: request.delivery.binding.accountID, key: request.keyID, user: request.userID, group: request.groupID, config: request.delivery.binding.config}

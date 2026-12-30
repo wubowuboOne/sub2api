@@ -164,6 +164,26 @@ func openAIWSReplaySourceSelfContained(raw []byte) bool {
 	return input.Type == gjson.String || input.IsArray()
 }
 
+// Model switching on the same authenticated account must preserve the client
+// payload even when Responses adds a new tool kind or extension field. Keep
+// only the stateful-resource boundary here; this is not a schema validator.
+func openAIWSModelSwitchSourceSelfContained(raw []byte) bool {
+	if !openAIEncryptedJSONUnambiguous(raw) {
+		return false
+	}
+	root := parseRawJSONView(raw)
+	if !root.IsObject() || openAIWSFullHistoryHasOwnedResource(root, 0) {
+		return false
+	}
+	for _, key := range []string{"conversation", "conversation_id"} {
+		if value := root.Get(key); value.Exists() && value.Type != gjson.Null && value.String() != "" {
+			return false
+		}
+	}
+	input := root.Get("input")
+	return input.Type == gjson.String || input.IsArray()
+}
+
 func (s *OpenAIGatewayService) buildOpenAIWSAccountRetryPayload(payload []byte, fullInput []json.RawMessage, complete bool, originalModel string) ([]byte, bool, error) {
 	if !s.openAILegacyCompatibility() {
 		return buildOpenAIWSCurrentTurnRetryPayload(payload, fullInput, complete, originalModel)
@@ -219,6 +239,7 @@ type openAIWSAccountReplayHistory struct {
 	input                 []json.RawMessage
 	inputExists, complete bool
 	lastResponseID        string
+	delivered             openAIWSHTTPBridgeOutputHistory
 	outputComplete        bool
 	invalidated           bool
 }
@@ -245,6 +266,7 @@ func (h *openAIWSAccountReplayHistory) withinLimit() bool {
 func (h *openAIWSAccountReplayHistory) begin(payload []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.delivered = openAIWSHTTPBridgeOutputHistory{}
 	if h.invalidated {
 		return
 	}
@@ -255,35 +277,44 @@ func (h *openAIWSAccountReplayHistory) begin(payload []byte) {
 	h.input, h.inputExists = items, exists
 	h.payload = append([]byte(nil), payload...)
 	h.outputComplete = false
-	h.withinLimit()
+	if h.withinLimit() {
+		remaining := openAIWSAccountReplayHistoryMaxBytes - len(h.payload) - ResponsesWSBridgeReplayItemsBytes(h.input)
+		h.delivered.reserve = func(size int) bool { remaining -= size; return remaining >= 0 }
+	}
 }
 
+// Called only after a successful downstream write, before the next turn is
+// admitted. Streamed items alone cannot publish a response pointer.
 func (h *openAIWSAccountReplayHistory) observe(eventType string, payload []byte) {
-	if eventType != "response.completed" && eventType != "response.done" {
+	if eventType != "response.completed" && eventType != "response.done" && eventType != "response.output_item.done" {
 		return
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.invalidated {
+	if h.invalidated || h.delivered.reserve == nil {
 		return
 	}
-	output := gjson.GetBytes(payload, "response.output")
-	h.outputComplete = output.IsArray()
-	if !h.outputComplete {
+	h.delivered.delivered(payload)
+	if eventType == "response.output_item.done" {
 		return
 	}
-	for _, item := range output.Array() {
-		h.input = append(h.input, json.RawMessage(item.Raw))
+	result := h.delivered
+	h.delivered = openAIWSHTTPBridgeOutputHistory{}
+	if !result.completed || len(result.output) == 0 || len(gjson.GetBytes(payload, "response.output").Array()) > len(result.output) {
+		h.complete = false
+		return
 	}
+	h.input = openAIWSNextDeliveredHistory(h.input, result.output)
 	h.inputExists = true
-	h.lastResponseID = gjson.GetBytes(payload, "response.id").String()
-	h.withinLimit()
+	h.lastResponseID = result.responseID
+	h.outputComplete = h.withinLimit()
 }
 
 func (h *openAIWSAccountReplayHistory) invalidate() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.invalidated = true
+	h.delivered = openAIWSHTTPBridgeOutputHistory{}
 }
 
 func (h *openAIWSAccountReplayHistory) retryPayload() []byte {
